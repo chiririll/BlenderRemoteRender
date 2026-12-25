@@ -1,0 +1,24 @@
+[Unit]
+Description=Blender Render Remote
+After=network.target
+
+[Service]
+User=brr
+Group=brr
+StateDirectory=brr
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/brr
+Environment=HOME=/var/lib/brr
+EnvironmentFile=/etc/brr.env
+ExecStart=/usr/local/bin/brr-server -data /var/lib/brr -blender /usr/bin/blender
+Restart=on-failure
+RestartSec=5
+KillMode=mixed
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

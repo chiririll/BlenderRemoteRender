@@ -1,0 +1,91 @@
+name: Build
+
+on:
+  push:
+    tags:
+      - '**'
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    name: Server (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+          - target: windows-x64
+            runner: windows-2025
+            suffix: .exe
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        working-directory: BRR_Server
+    env:
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: BRR_Server/go.mod
+          cache-dependency-path: BRR_Server/go.sum
+      - name: Test server
+        run: go test ./...
+      - name: Build server
+        run: go build -trimpath -o brr-server${{ matrix.suffix }} .
+      - name: Package Linux server
+        if: runner.os == 'Linux'
+        run: tar -czf brr-server-${{ matrix.target }}.tar.gz brr-server brr.service
+      - name: Package Windows server
+        if: runner.os == 'Windows'
+        run: Compress-Archive -Path brr-server.exe -DestinationPath brr-server-${{ matrix.target }}.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: server-${{ matrix.target }}
+          path: BRR_Server/brr-server-${{ matrix.target }}.*
+          compression-level: 0
+          if-no-files-found: error
+
+  client:
+    name: Blender add-on
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check Python syntax and package extension
+        working-directory: BRR_Client
+        run: |
+          python3 -m py_compile *.py
+          zip ../BRR_Client.zip *.py LICENSE blender_manifest.toml
+      - uses: actions/upload-artifact@v7
+        with:
+          name: client
+          path: BRR_Client.zip
+          compression-level: 0
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [server, client]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create release with all packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            dist/brr-server-linux-x64.tar.gz \
+            dist/brr-server-linux-arm64.tar.gz \
+            dist/brr-server-windows-x64.zip \
+            dist/BRR_Client.zip
