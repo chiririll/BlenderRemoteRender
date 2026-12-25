@@ -1,0 +1,27 @@
+# Copy to brr.toml and run: brr-server --config brr.toml
+# Keep BRR_TOKEN in the environment, not in this file.
+
+[server]
+listen = "127.0.0.1:8080"
+# Relative paths are based on the server's working directory.
+# For the bundled systemd unit, set this to "/var/lib/brr".
+data_dir = "brr-data"
+job_timeout = "48h"
+max_gib = 50
+
+[blender]
+# Executable on PATH, or an absolute path (recommended for systemd).
+executable = "blender"
+
+# Keep the saved render engine. For Cycles, choose project, CPU, CUDA, OPTIX,
+# HIP, ONEAPI or METAL. A GPU backend can also be combined with +CPU.
+device = "project"
+# device = "OPTIX"  # Replace the line above for a supported NVIDIA GPU.
+
+# Startup flags applied before the .blend is opened. One argv item per string.
+args = []
+# args = ["--threads", "8"]
+
+# Add-on flags after Blender's -- separator. Do not include the separator.
+post_args = []
+# post_args = ["--cycles-print-stats"]

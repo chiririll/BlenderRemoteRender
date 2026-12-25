@@ -9,8 +9,21 @@ permissions:
   contents: read
 
 jobs:
+  version:
+    name: Read release version
+    runs-on: ubuntu-24.04
+    outputs:
+      number: ${{ steps.tag.outputs.number }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: bash scripts/build/release-version.sh
+
   server:
     name: Server (${{ matrix.target }})
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -19,6 +32,9 @@ jobs:
             runner: ubuntu-24.04
           - target: linux-arm64
             runner: ubuntu-24.04-arm
+          - target: windows-x64
+            runner: windows-2025
+            suffix: .exe
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -34,10 +50,16 @@ jobs:
       - name: Test server
         run: go test ./...
       - name: Build server
-        run: go build -trimpath -o brr-server${{ matrix.suffix }} .
+        env:
+          VERSION: ${{ needs.version.outputs.number }}
+        shell: bash
+        run: bash ../scripts/build/build-server.sh "brr-server${{ matrix.suffix }}"
       - name: Package Linux server
         if: runner.os == 'Linux'
-        run: tar -czf brr-server-${{ matrix.target }}.tar.gz brr-server brr.service
+        run: tar -czf brr-server-${{ matrix.target }}.tar.gz brr-server brr.service brr.example.toml
+      - name: Package Windows server
+        if: runner.os == 'Windows'
+        run: Compress-Archive -Path brr-server.exe, brr.example.toml -DestinationPath brr-server-${{ matrix.target }}.zip
       - uses: actions/upload-artifact@v7
         with:
           name: server-${{ matrix.target }}
@@ -47,14 +69,15 @@ jobs:
 
   client:
     name: Blender add-on
+    needs: version
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
       - name: Check Python syntax and package extension
         working-directory: BRR_Client
-        run: |
-          python3 -m py_compile *.py
-          zip ../BRR_Client.zip *.py LICENSE blender_manifest.toml
+        env:
+          VERSION: ${{ needs.version.outputs.number }}
+        run: bash ../scripts/build/package-client.sh
       - uses: actions/upload-artifact@v7
         with:
           name: client
@@ -69,6 +92,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v6
       - uses: actions/download-artifact@v6
         with:
           path: dist
@@ -77,8 +101,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: |
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
-            dist/brr-server-linux-x64.tar.gz \
-            dist/brr-server-linux-arm64.tar.gz \
-            dist/BRR_Client.zip
+        run: bash scripts/build/publish-release.sh

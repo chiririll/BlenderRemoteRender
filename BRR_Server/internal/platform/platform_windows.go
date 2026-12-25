@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-package main
+package platform
 
 import (
 	"os"
@@ -8,7 +8,7 @@ import (
 	"syscall"
 )
 
-func lockDataDir(dir string) (*os.File, error) {
+func LockDataDir(dir string) (*os.File, error) {
 	name := filepath.Join(dir, ".brr.lock")
 	path, err := syscall.UTF16PtrFromString(name)
 	if err != nil {
@@ -23,4 +23,4 @@ func lockDataDir(dir string) (*os.File, error) {
 }
 
 // CommandContext already terminates the Blender process on Windows.
-func configureCancellation(*exec.Cmd) {}
+func ConfigureCancellation(*exec.Cmd) {}

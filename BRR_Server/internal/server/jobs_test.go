@@ -1,28 +1,26 @@
-package main
+package server
 
 import (
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"brr/server/internal/blender"
 )
 
 func TestServerDataDir(t *testing.T) {
 	dir := t.TempDir()
-	lock, err := lockDataDir(dir)
+	open := func() (*Server, error) { return Open(dir, blender.Options{}, time.Minute, 1024) }
+	s, err := open()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer lock.Close()
-	if other, err := lockDataDir(dir); err == nil {
+	t.Cleanup(func() { s.Close() })
+	if other, err := open(); err == nil {
 		other.Close()
 		t.Fatal("second server acquired the same directory")
 	}
-	s, err := openServer(dir, "blender", "", "", time.Minute, 1024)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.db.Close()
 	if _, err := os.Stat(filepath.Join(dir, "jobs.sqlite")); err != nil {
 		t.Fatal(err)
 	}

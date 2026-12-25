@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-package main
+package server
 
 import (
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/url"
@@ -15,19 +16,23 @@ import (
 	"sync"
 	"time"
 
+	"brr/server/internal/blender"
+	"brr/server/internal/platform"
+
 	_ "github.com/mattn/go-sqlite3"
 )
 
-type server struct {
-	db                *sql.DB
-	root, executable  string
-	flags, post_flags string
-	timeout           time.Duration
-	limit             int64
-	wake              chan struct{}
-	mu                sync.Mutex // serialize claiming, cancellation and finalization
-	active            string
-	cancel            context.CancelFunc
+type Server struct {
+	db      *sql.DB
+	lock    *os.File
+	root    string
+	blender blender.Options
+	timeout time.Duration
+	limit   int64
+	wake    chan struct{}
+	mu      sync.Mutex // serialize claiming, cancellation and finalization
+	active  string
+	cancel  context.CancelFunc
 }
 type request struct {
 	Files     map[string]string `json:"files,omitempty"`
@@ -43,12 +48,33 @@ type job struct {
 	Error    string  `json:"error"`
 }
 
-func openServer(data, executable string, flags string, post_flags string, timeout time.Duration, limit int64) (*server, error) {
+func Open(data string, renderer blender.Options, timeout time.Duration, limit int64) (*Server, error) {
 	root, err := filepath.Abs(data)
 	if err != nil {
 		return nil, err
 	}
-	if err = os.MkdirAll(filepath.Join(root, "blobs"), 0700); err != nil {
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return nil, err
+	}
+	// Recovery marks rendering jobs interrupted, so it requires exclusive ownership.
+	lock, err := platform.LockDataDir(root)
+	if err != nil {
+		return nil, fmt.Errorf("cannot exclusively lock data directory: %w", err)
+	}
+	db, err := openDatabase(root)
+	if err != nil {
+		lock.Close()
+		return nil, err
+	}
+	return &Server{db: db, lock: lock, root: root, blender: renderer, timeout: timeout, limit: limit, wake: make(chan struct{}, 1)}, nil
+}
+
+func (s *Server) Close() error {
+	return errors.Join(s.db.Close(), s.lock.Close())
+}
+
+func openDatabase(root string) (*sql.DB, error) {
+	if err := os.MkdirAll(filepath.Join(root, "blobs"), 0700); err != nil {
 		return nil, err
 	}
 	uri := url.URL{Scheme: "file", Path: path.Join("/", filepath.ToSlash(root), "jobs.sqlite")}
@@ -65,7 +91,7 @@ func openServer(data, executable string, flags string, post_flags string, timeou
 		db.Close()
 		return nil, err
 	}
-	return &server{db: db, root: root, executable: executable, flags: flags, post_flags: post_flags, timeout: timeout, limit: limit, wake: make(chan struct{}, 1)}, nil
+	return db, nil
 }
 
 const fields = `SELECT id,blend,animation,frame,status,progress,error FROM jobs `
@@ -75,8 +101,8 @@ func scanJob(row interface{ Scan(...any) error }) (job, error) {
 	err := row.Scan(&j.ID, &j.Blend, &j.Animation, &j.Frame, &j.Status, &j.Progress, &j.Error)
 	return j, err
 }
-func (s *server) get(id string) (job, error) { return scanJob(s.db.QueryRow(fields+"WHERE id=?", id)) }
-func (s *server) cancelJob(id string) error {
+func (s *Server) get(id string) (job, error) { return scanJob(s.db.QueryRow(fields+"WHERE id=?", id)) }
+func (s *Server) cancelJob(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := s.db.Exec("UPDATE jobs SET status='cancelled' WHERE id=? AND status IN ('queued','rendering')", id)
@@ -85,7 +111,7 @@ func (s *server) cancelJob(id string) error {
 	}
 	return err
 }
-func (s *server) claim(ctx context.Context) (context.Context, job, error) {
+func (s *Server) claim(ctx context.Context) (context.Context, job, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	j, err := scanJob(s.db.QueryRow(fields + "WHERE status='queued' ORDER BY seq LIMIT 1"))
@@ -106,7 +132,7 @@ func (s *server) claim(ctx context.Context) (context.Context, job, error) {
 	ctx, s.cancel = context.WithTimeout(ctx, s.timeout)
 	return ctx, j, nil
 }
-func (s *server) run(ctx context.Context) {
+func (s *Server) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		task, j, err := s.claim(ctx)
 		if err != nil {
@@ -140,7 +166,7 @@ func (s *server) run(ctx context.Context) {
 		}
 	}
 }
-func (s *server) render(ctx context.Context, j job) error {
+func (s *Server) render(ctx context.Context, j job) error {
 	dir := filepath.Join(s.root, j.ID)
 	input := filepath.Join(dir, "input")
 	if err := os.MkdirAll(filepath.Join(dir, "output"), 0700); err != nil {
@@ -156,7 +182,7 @@ func (s *server) render(ctx context.Context, j job) error {
 			return err
 		}
 	}
-	return runBlender(ctx, s.executable, s.flags, s.post_flags, dir, j.Blend, j.Animation, j.Frame, func(p float64) {
+	return s.blender.Render(ctx, dir, j.Blend, j.Animation, j.Frame, func(p float64) {
 		if _, err := s.db.Exec("UPDATE jobs SET progress=? WHERE id=? AND status='rendering'", p, j.ID); err != nil {
 			log.Print(err)
 		}

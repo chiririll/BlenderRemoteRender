@@ -4,7 +4,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"log"
 	"net"
 	"net/http"
@@ -15,56 +14,75 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"brr/server/internal/config"
+	"brr/server/internal/server"
+
+	"github.com/spf13/cobra"
 )
 
+// Set by release builds with -ldflags=-X=main.version=<version>.
+var version = "dev"
+
 func main() {
-	listen := flag.String("listen", "127.0.0.1:8080", "HTTP address behind a TLS reverse proxy")
-	data := flag.String("data", "brr-data", "private job and cache directory")
-	binary := flag.String("blender", "blender", "Blender executable")
-	flags := flag.String("flags", "", "Blender additional startup flags")
-	post_flags := flag.String("postflags", "", "Blender additional flags after --")
-	timeout := flag.Duration("timeout", 48*time.Hour, "maximum time per job")
-	limit := flag.Int64("max-gib", 50, "maximum input GiB per job or upload")
-	flag.Parse()
+	if err := newCommand().Execute(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func newCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:           "brr-server",
+		Short:         "Run the Blender Remote Render server",
+		Version:       version,
+		Args:          cobra.NoArgs,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+	}
+	cmd.SetVersionTemplate("{{.Version}}\n")
+	cmd.CompletionOptions.DisableDefaultCmd = true
+	flags := config.Bind(cmd.Flags())
+	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
+		cfg, err := flags.Load()
+		if err != nil {
+			return err
+		}
+		return run(cmd.Context(), cfg)
+	}
+	return cmd
+}
+
+func run(ctx context.Context, cfg config.Config) error {
 	token := os.Getenv("BRR_TOKEN")
 	if len(token) < 32 || strings.ContainsAny(token, " \t\r\n") {
-		log.Fatal("set BRR_TOKEN to a random token of at least 32 characters")
+		return errors.New("set BRR_TOKEN to a random token of at least 32 characters")
 	}
-	os.Unsetenv("BRR_TOKEN") // Never pass the API credential to Blender.
-	if *timeout <= 0 || *limit <= 0 || *limit > 1<<30 {
-		log.Fatal("invalid job limits")
+	if err := os.Unsetenv("BRR_TOKEN"); err != nil { // Never pass the API credential to Blender.
+		return err
 	}
-	exe, err := exec.LookPath(*binary)
+	exe, err := exec.LookPath(cfg.Blender.Executable)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
-	exe, err = filepath.Abs(exe)
+	cfg.Blender.Executable, err = filepath.Abs(exe)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
-	listener, err := net.Listen("tcp", *listen)
+	listener, err := net.Listen("tcp", cfg.Server.Listen)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
-	// Recovery marks running jobs interrupted, so it requires exclusive ownership.
-	if err := os.MkdirAll(*data, 0700); err != nil {
-		log.Fatal(err)
-	}
-	lock, err := lockDataDir(*data)
+	defer listener.Close()
+	s, err := server.Open(cfg.Server.DataDir, cfg.Blender, cfg.Server.Timeout.Duration, cfg.Server.MaxGiB<<30)
 	if err != nil {
-		log.Fatal("cannot exclusively lock data directory: ", err)
+		return err
 	}
-	defer lock.Close()
-	s, err := openServer(*data, exe, *flags, *post_flags, *timeout, *limit<<30)
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer s.db.Close()
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer s.Close()
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	api := &http.Server{Handler: s.handler(token), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute, ReadTimeout: 6 * time.Hour}
+	api := &http.Server{Handler: s.Handler(token), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute, ReadTimeout: 6 * time.Hour}
 	done := make(chan struct{})
-	go func() { defer close(done); s.run(ctx) }()
+	go func() { defer close(done); s.Run(ctx) }()
 	go func() {
 		log.Print("Listening on ", listener.Addr())
 		if err := api.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
@@ -79,4 +97,5 @@ func main() {
 		api.Close()
 	}
 	<-done
+	return nil
 }

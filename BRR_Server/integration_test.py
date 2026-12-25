@@ -1,5 +1,6 @@
 """Run with python3 integration_test.py from BRR_Server. No Blender required."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import secrets
@@ -21,22 +22,33 @@ class Integration(unittest.TestCase):
             subprocess.run(['go', 'build', '-o', binary, '.'], check=True)
             blender = root / 'blender'
             blender.write_text('''#!/usr/bin/env python3
-import os, sys, time
+import json, os, sys, time
 from pathlib import Path
 assert 'BRR_TOKEN' not in os.environ
-blend, output, animation, frame = sys.argv[-4:]
-assert Path(blend).read_bytes() == b'scene'
+assert sys.argv[1:6] == ['--background', '--factory-startup', '--disable-autoexec', '--threads', '4']
+assert sys.argv[sys.argv.index('--') + 1:] == ['--cycles-device', 'CUDA', '--cycles-print-stats']
+job = json.loads(os.environ['BRR_RENDER_JOB'])
+assert Path(job['blend']).read_bytes() == b'scene'
 assert Path('input/images/image.png').read_bytes() == b'asset'
-if frame == '2':
+if job['frame'] == 2:
     time.sleep(30)
-Path(output, 'frame 1.png').write_bytes(b'render')
+Path(job['output'], 'frame 1.png').write_bytes(b'render')
 print('BRR_DONE')
 ''')
             blender.chmod(0o700)
+            config = root / 'test.toml'
+            config.write_text(f'''[server]
+data_dir = {json.dumps(str(root / 'data'))}
+[blender]
+executable = {json.dumps(str(blender))}
+device = "cpu"
+args = ["--threads", "4"]
+post_args = ["--cycles-print-stats"]
+''')
             token = secrets.token_hex(32)
             def launch():
-                proc = subprocess.Popen([binary, '-listen', '127.0.0.1:0', '-data', root / 'data',
-                                         '-blender', blender], stderr=subprocess.PIPE, text=True,
+                proc = subprocess.Popen([binary, '--config', config, '-l', '127.0.0.1:0',
+                                         '--cycles-device', 'CUDA'], stderr=subprocess.PIPE, text=True,
                                         env=dict(os.environ, BRR_TOKEN=token))
                 self.addCleanup(proc.stderr.close)
                 self.addCleanup(proc.wait, 10)

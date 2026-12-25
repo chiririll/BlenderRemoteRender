@@ -1,6 +1,7 @@
 # Local daemon and private rendering data
 /BRR_Server/brr-server
 /BRR_Server/server
+/BRR_Server/brr.toml
 brr-data/
 
 # Byte-compiled / optimized / DLL files
@@ -14,6 +15,7 @@ __pycache__/
 # Distribution / packaging
 .Python
 build/
+!/scripts/build/
 develop-eggs/
 dist/
 downloads/

@@ -1,27 +1,41 @@
-package main
+package blender
 
 import (
 	"bytes"
 	"context"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
-
 	"time"
 
-	"github.com/anmitsu/go-shlex"
+	"brr/server/internal/platform"
 )
 
 //go:embed worker.py
 var blenderScript string
 
-// runBlender requires an exclusive, server-owned job directory. The optional
+type Options struct {
+	Executable string   `toml:"executable"`
+	Device     string   `toml:"device"`
+	Args       []string `toml:"args"`
+	PostArgs   []string `toml:"post_args"`
+}
+
+type renderJob struct {
+	Blend     string `json:"blend"`
+	Output    string `json:"output"`
+	Animation bool   `json:"animation"`
+	Frame     int    `json:"frame"`
+}
+
+// Render requires an exclusive, server-owned job directory. The optional
 // progress callback runs synchronously and must return promptly.
-func runBlender(ctx context.Context, executable, extra_flags, post_extra_flags, workDir, blendFile string, animation bool, frame int, progress func(float64)) error {
+func (opts Options) Render(ctx context.Context, workDir, blendFile string, animation bool, frame int, progress func(float64)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -71,27 +85,24 @@ func runBlender(ctx context.Context, executable, extra_flags, post_extra_flags, 
 	}
 	defer log.Close()
 
-	flags, err := shlex.Split(extra_flags, false)
+	// Only Blender/add-on options belong in argv; the embedded script gets its
+	// job data separately so Cycles cannot mistake it for an option or value.
+	payload, err := json.Marshal(renderJob{Blend: blend, Output: output, Animation: animation, Frame: frame})
 	if err != nil {
 		return err
 	}
-
-	post_flags, err := shlex.Split(post_extra_flags, false)
-	if err != nil {
-		return err
-	}
-
 	args := []string{"--background", "--factory-startup", "--disable-autoexec"}
+	args = append(args, opts.Args...)
+	args = append(args, "--python-exit-code", "1", "--python-expr", blenderScript, "--")
+	if opts.Device != "" && opts.Device != "project" {
+		args = append(args, "--cycles-device", opts.Device)
+	}
+	args = append(args, opts.PostArgs...)
 
-	args = append(args, flags...)
-	args = append(args, "--python-exit-code", "1", "--python-expr", blenderScript)
-	args = append(args, "--")
-	args = append(args, blend, output, strconv.FormatBool(animation), strconv.Itoa(frame))
-	args = append(args, post_flags...)
-
-	cmd := exec.CommandContext(ctx, executable, args...)
+	cmd := exec.CommandContext(ctx, opts.Executable, args...)
 	cmd.Dir = workDir
-	configureCancellation(cmd)
+	cmd.Env = append(cmd.Environ(), "BRR_RENDER_JOB="+string(payload))
+	platform.ConfigureCancellation(cmd)
 	cmd.WaitDelay = 2 * time.Second
 	stream := &renderStream{log: log, progress: progress}
 	cmd.Stdout, cmd.Stderr = stream, log
@@ -144,9 +155,10 @@ func (s *renderStream) Write(p []byte) (int, error) {
 			s.line = append(s.line, part[:min(len(part), 128-len(s.line))]...)
 		}
 		if newline {
-			if string(s.line) == "BRR_DONE" {
+			line := bytes.TrimSuffix(s.line, []byte{'\r'})
+			if string(line) == "BRR_DONE" {
 				s.done = true
-			} else if value, ok := bytes.CutPrefix(s.line, []byte("BRR_PROGRESS ")); ok {
+			} else if value, ok := bytes.CutPrefix(line, []byte("BRR_PROGRESS ")); ok {
 				v, err := strconv.ParseFloat(string(value), 64)
 				if err == nil && v > s.last && v < 1 && s.progress != nil {
 					s.last = v

@@ -1,10 +1,10 @@
 # Blender Render Remote
 
-`BRR_Client` is a Blender 5.2+ extension. `BRR_Server` is a standalone Linux server that starts one background Blender process per job and none while idle. The previous Target mode, UDP discovery and custom TCP protocol are gone. Upgrade both ends together; the old extension cannot connect to this API.
+`BRR_Client` is a Blender 5.2+ extension. `BRR_Server` is a standalone server for Linux and Windows that starts one background Blender process per job and none while idle. The previous Target mode, UDP discovery and custom TCP protocol are gone. Upgrade both ends together; the old extension cannot connect to this API.
 
 ## Download builds
 
-From **GitHub → Releases**, download `BRR_Client.zip` and the server archive for your machine: `brr-server-linux-x64.tar.gz` or `brr-server-linux-arm64.tar.gz`. Extract the server archive but leave the add-on zipped. The workflow runs only when a Git tag is pushed. After all builds and tests pass, it publishes a GitHub Release for that tag with all four packages.
+From **GitHub → Releases**, download `BRR_Client.zip` and the server archive for your machine: `brr-server-linux-x64.tar.gz`, `brr-server-linux-arm64.tar.gz`, or `brr-server-windows-x64.zip`. Extract the server archive but leave the add-on zipped. Push a tag like `v1.2.3` (or `1.2.3`) to build a release. The workflow writes `1.2.3` into the packaged `blender_manifest.toml` and embeds the same version in each server binary. Check the server with `brr-server --version`; an unversioned local build reports `dev`.
 
 ## Run the server
 
@@ -21,22 +21,45 @@ Keep the generated token private. In Bash, paste it at the prompt, then start th
 ```bash
 read -rs -p 'BRR token: ' BRR_TOKEN
 export BRR_TOKEN
-./brr-server -blender /usr/bin/blender
+cp brr.example.toml brr.toml
+./brr-server --config brr.toml
 ```
+
+On Windows, set `BRR_TOKEN` in your PowerShell session, copy `brr.example.toml` to `brr.toml`, and run `.\brr-server.exe --config brr.toml`. Set `[blender].executable` to the full path to `blender.exe` if Blender is not on `PATH`.
+
+Settings are read in this order: built-in defaults, the file passed with `--config` (`-c`), then explicitly set CLI flags. Without `--config`, no file is read. Run `brr-server --help` for flags such as `--blender` (`-b`), `--listen` (`-l`) and `--data` (`-d`). Keep `BRR_TOKEN` in the environment, not in TOML.
+
+### Configure Blender on the host
+
+Edit the `[blender]` section of [`brr.example.toml`](BRR_Server/brr.example.toml) after copying it:
+
+```toml
+[blender]
+executable = "/usr/bin/blender"
+device = "OPTIX"
+args = ["--threads", "8"]
+post_args = ["--cycles-print-stats"]
+```
+
+- For Cycles, set `device` to `CPU`, `CUDA` or `OPTIX` (NVIDIA), `HIP` (AMD), `ONEAPI` (Intel), or `METAL` (on a compatible macOS host). Append `+CPU` to a GPU backend for hybrid rendering. Use `project` (the default) for no BRR device override. The CLI equivalent is `--cycles-device OPTIX` (`-g OPTIX`). This does **not** turn an Eevee or Workbench project into Cycles. Install compatible drivers and ensure the account running Blender can access the GPU; submit a small Cycles job and check its `render.log` for device or driver errors.
+- `args` goes before the worker opens the `.blend`; use it for process-wide flags like `--threads`. Scene-specific startup flags can be overwritten when the worker loads the project. The worker controls the output path, frame selection and render action.
+- `post_args` goes after Blender’s `--` and is only for options consumed by Blender add-ons such as Cycles. To pass `--cycles-device` yourself, leave `device = "project"`. Do not include the `--` separator in either array. Relative Blender argument paths are interpreted from each job’s working directory; use absolute host paths when needed.
+- For a one-off override, repeat `--blender-arg` or `--blender-post-arg` once per argument; each replaces its corresponding array. For example: `--blender-arg=--threads --blender-arg=8 --blender-post-arg=--cycles-print-stats`. The older shell-quoted `--flags` and `--postflags` forms also work with two dashes.
 
 ### Optional: start at boot
 
-The example `BRR_Server/brr.service` assumes `/usr/bin/blender` and a dedicated `brr` account. Adjust paths first. From `BRR_Server/` on a systemd host:
+The example [`brr.service`](BRR_Server/brr.service) uses a dedicated `brr` account and `/etc/brr.toml`. From `BRR_Server/` on a systemd host (or from the extracted release archive):
 
 ```sh
 sudo useradd --system --user-group --home-dir /var/lib/brr --shell /usr/sbin/nologin brr
 sudo install -m 755 brr-server /usr/local/bin/brr-server
 sudo install -m 644 brr.service /etc/systemd/system/brr.service
+sudo install -m 644 brr.example.toml /etc/brr.toml
 sudo install -m 600 /dev/null /etc/brr.env
-sudoedit /etc/brr.env
+sudoedit /etc/brr.toml /etc/brr.env
 ```
 
-Set one line `BRR_TOKEN=` followed by the generated token. Grant the service account any required GPU device permissions. Stop any foreground instance, then run:
+In `/etc/brr.toml`, set `data_dir = "/var/lib/brr"` (or keep your existing data path when upgrading) and set `executable` to your Blender path, e.g. `/usr/bin/blender`. In `/etc/brr.env`, set one line `BRR_TOKEN=` followed by the generated token. Grant the service account any required GPU device permissions. Stop any foreground instance, then run:
 
 ```sh
 sudo systemctl daemon-reload
@@ -44,7 +67,7 @@ sudo systemctl enable --now brr
 sudo journalctl -u brr -f
 ```
 
-The unit stores state in `/var/lib/brr`. Blender starts with factory preferences and auto-execution disabled; do not assume desktop add-ons, GPU settings, or Python drivers are available. Verify your render engine and device on the host.
+Blender starts with factory preferences and auto-execution disabled; do not assume desktop add-ons, GPU preferences, or Python drivers are available.
 
 ### HTTPS reverse proxy
 
@@ -81,6 +104,6 @@ There is **no automatic eviction or total disk quota**. Monitor free space for c
 
 From `BRR_Server/` run `go test -race ./...`, `go vet ./...` and `python3 integration_test.py` (Python 3.11+). Tests use stand-in Blender processes, not a real GPU or Blender installation.
 
-The authenticated HTTP API starts at `/api/v1`: `GET /info`, `POST /missing`, `PUT /blobs/{sha256}`, `POST /jobs`, `GET /jobs`, `GET /jobs/{id}`, `POST /jobs/{id}/cancel`, `GET /jobs/{id}/outputs` and `GET /jobs/{id}/outputs/{path}`. See `BRR_Client/client.py` for request formats. The embedded `BRR_Server/worker.py` script requires rebuilding the Go binary after changes.
+The authenticated HTTP API starts at `/api/v1`: `GET /info`, `POST /missing`, `PUT /blobs/{sha256}`, `POST /jobs`, `GET /jobs`, `GET /jobs/{id}`, `POST /jobs/{id}/cancel`, `GET /jobs/{id}/outputs` and `GET /jobs/{id}/outputs/{path}`. See `BRR_Client/client.py` for request formats. The entry point is `BRR_Server/main.go`; configuration, HTTP/job handling, Blender execution, and OS-specific helpers live in `BRR_Server/internal/{config,server,blender,platform}`. Rebuild the server after changing the embedded [`worker.py`](BRR_Server/internal/blender/worker.py).
 
 Based on John Einselen's Launch Render Remote, originally part of [Launch Render Kit](https://github.com/jeinselen/Blender-RenderKit). GPL-3.0-or-later; see `BRR_Client/LICENSE`.

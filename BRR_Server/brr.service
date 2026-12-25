@@ -10,7 +10,7 @@ StateDirectoryMode=0700
 WorkingDirectory=/var/lib/brr
 Environment=HOME=/var/lib/brr
 EnvironmentFile=/etc/brr.env
-ExecStart=/usr/local/bin/brr-server -data /var/lib/brr -blender /usr/bin/blender
+ExecStart=/usr/local/bin/brr-server --config /etc/brr.toml
 Restart=on-failure
 RestartSec=5
 KillMode=mixed

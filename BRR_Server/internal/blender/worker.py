@@ -1,33 +1,7 @@
+import json
 import os
-import sys
 
 import bpy
-
-
-def configure_gpu():
-    prefs = bpy.context.preferences.addons["cycles"].preferences
-    prefs.compute_device_type = "OPTIX"
-    prefs.refresh_devices()
-
-    gpu_found = False
-
-    for device in prefs.devices:
-        device.use = device.type == "OPTIX"
-        gpu_found |= device.use
-
-        print(
-            f"Device: {device.name}, "
-            f"type: {device.type}, "
-            f"enabled: {device.use}",
-            flush=True,
-        )
-
-    if not gpu_found:
-        raise RuntimeError("No compatible GPU found")
-
-    for scene in bpy.data.scenes:
-        if scene.render.engine == "CYCLES":
-            scene.cycles.device = "GPU"
 
 
 def redirect_node(node, directory):
@@ -67,21 +41,22 @@ def redirect_compositor(output):
 
 
 def main():
-    blend, output, animation, frame = sys.argv[sys.argv.index("--") + 1:][:4]
-    result = bpy.ops.wm.open_mainfile(filepath=blend, load_ui=False, use_scripts=False)
+    job = json.loads(os.environ.pop("BRR_RENDER_JOB"))
+    output, animation, frame = job["output"], job["animation"], job["frame"]
+    result = bpy.ops.wm.open_mainfile(filepath=job["blend"], load_ui=False, use_scripts=False)
     if "FINISHED" not in result:
         raise RuntimeError("Could not open blend file")
 
     scene = bpy.context.scene
     render = scene.render
-    animation = animation == "true"
+
     if animation:
         total = len(range(scene.frame_start, scene.frame_end + 1, scene.frame_step))
         render.filepath = os.path.join(output, "render_")
     else:
         total = 1
-        scene.frame_set(int(frame))
-        if scene.frame_current != int(frame):
+        scene.frame_set(frame)
+        if scene.frame_current != frame:
             raise ValueError("Frame outside Blender's supported range")
         if render.is_movie_format:
             render.image_settings.file_format = "PNG"

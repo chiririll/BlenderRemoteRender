@@ -1,14 +1,17 @@
-package main
+package blender
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -23,17 +26,30 @@ func init() {
 	if err != nil {
 		panic(err)
 	}
-	want := []string{"--background", "--factory-startup", "--disable-autoexec", "--python-exit-code", "1", "--python-expr", blenderScript, "--", filepath.Join(dir, "input", testBlend), filepath.Join(dir, "output"), "false", "-3"}
-	if mode == "animation" {
-		want[len(want)-2] = "true"
+	want := []string{"--background", "--factory-startup", "--disable-autoexec"}
+	if mode == "custom" {
+		want = append(want, "--log-file", "diagnostics file.log")
+	}
+	want = append(want, "--python-exit-code", "1", "--python-expr", blenderScript, "--")
+	if mode == "custom" {
+		want = append(want, "--cycles-device", "OPTIX", "--cycles-print-stats")
 	}
 	if !slices.Equal(os.Args[1:], want) {
+		fmt.Fprintln(os.Stderr, "unexpected Blender argv", os.Args[1:])
 		os.Exit(9)
+	}
+	var got renderJob
+	wantJob := renderJob{filepath.Join(dir, "input", testBlend), filepath.Join(dir, "output"), mode == "animation", -3}
+	if err := json.Unmarshal([]byte(os.Getenv("BRR_RENDER_JOB")), &got); err != nil ||
+		!samePath(got.Blend, wantJob.Blend) || !samePath(got.Output, wantJob.Output) ||
+		got.Animation != wantJob.Animation || got.Frame != wantJob.Frame {
+		fmt.Fprintf(os.Stderr, "unexpected Blender job: got %+v, want %+v (decode error: %v)\n", got, wantJob, err)
+		os.Exit(10)
 	}
 	fmt.Fprintln(os.Stderr, "stderr diagnostic")
 	fmt.Println(strings.Repeat("x", 100000))
 	fmt.Print("BRR_PROG")
-	fmt.Println("RESS 0.25\nBRR_PROGRESS NaN\nBRR_PROGRESS 0.1\nBRR_PROGRESS 2\nBRR_PROGRESS 0.75")
+	fmt.Print("RESS 0.25\r\nBRR_PROGRESS NaN\nBRR_PROGRESS 0.1\nBRR_PROGRESS 2\nBRR_PROGRESS 0.75\r\n")
 	if mode != "empty" {
 		if err := os.WriteFile("output/render_0001.png", []byte("fake"), 0600); err != nil {
 			panic(err)
@@ -48,8 +64,17 @@ func init() {
 		fmt.Println("BRR_DONE")
 		os.Exit(7)
 	}
-	fmt.Println("BRR_DONE")
+	fmt.Print("BRR_DONE\r\n")
 	os.Exit(0)
+}
+
+func samePath(got, want string) bool {
+	if !filepath.IsAbs(got) {
+		return false
+	}
+	a, errA := filepath.EvalSymlinks(got)
+	b, errB := filepath.EvalSymlinks(want)
+	return errA == nil && errB == nil && a == b
 }
 
 const testBlend = "nested/a file; 'sample'.blend"
@@ -75,16 +100,31 @@ func workerJob(t *testing.T, mode string) (string, string) {
 }
 
 func TestRunBlender(t *testing.T) {
-	for _, mode := range []string{"still", "animation", "failure", "incomplete", "empty", "hang"} {
+	for _, mode := range []string{"still", "animation", "custom", "failure", "incomplete", "empty", "hang"} {
 		t.Run(mode, func(t *testing.T) {
 			exe, dir := workerJob(t, mode)
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
+			opts := Options{Executable: exe, Device: "project"}
+			if mode == "custom" {
+				opts.Device = "OPTIX"
+				opts.Args = []string{"--log-file", "diagnostics file.log"}
+				opts.PostArgs = []string{"--cycles-print-stats"}
+			}
 			var got []float64
-			err := runBlender(ctx, exe, "", "", dir, testBlend, mode == "animation", -3, func(v float64) {
+			err := opts.Render(ctx, dir, testBlend, mode == "animation", -3, func(v float64) {
 				got = append(got, v)
 				if mode == "hang" && v == 0.75 {
 					cancel()
+				}
+			})
+			t.Cleanup(func() {
+				if !t.Failed() {
+					return
+				}
+				log, err := os.ReadFile(filepath.Join(dir, "render.log"))
+				if err == nil {
+					t.Logf("render.log (first 4096 bytes):\n%s", log[:min(len(log), 4096)])
 				}
 			})
 			want := []float64{0, 0.25, 0.75}
@@ -125,14 +165,25 @@ func TestRunBlenderRejectsUnsafeInputs(t *testing.T) {
 	if err := os.WriteFile(outside, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(dir, "input", "link.blend")); err != nil {
-		t.Fatal(err)
-	}
-	for _, file := range []string{outside, "../outside.blend", "link.blend", "nested"} {
-		if err := runBlender(context.Background(), exe, "", "", dir, file, false, -3, nil); err == nil {
+	checkRejected := func(t *testing.T, file string) {
+		t.Helper()
+		if err := (Options{Executable: exe}).Render(context.Background(), dir, file, false, -3, nil); err == nil {
 			t.Errorf("accepted %s", file)
 		}
 	}
+	for _, file := range []string{outside, "../outside.blend", "nested"} {
+		checkRejected(t, file)
+	}
+	t.Run("symlink", func(t *testing.T) {
+		const windowsPrivilegeNotHeld = syscall.Errno(1314)
+		if err := os.Symlink(outside, filepath.Join(dir, "input", "link.blend")); err != nil {
+			if runtime.GOOS == "windows" && errors.Is(err, windowsPrivilegeNotHeld) {
+				t.Skip("Windows account cannot create symlinks")
+			}
+			t.Fatal(err)
+		}
+		checkRejected(t, "link.blend")
+	})
 	if _, err := os.Stat(filepath.Join(dir, "render.log")); !os.IsNotExist(err) {
 		t.Fatal("unsafe job reached subprocess setup")
 	}

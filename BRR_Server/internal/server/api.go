@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-package main
+package server
 
 import (
 	"crypto/rand"
@@ -37,7 +37,7 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	}
 	return true
 }
-func (s *server) handler(token string) http.Handler {
+func (s *Server) Handler(token string) http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("GET /api/v1/info", func(w http.ResponseWriter, r *http.Request) { respond(w, 200, map[string]string{"version": "1"}) })
 	m.HandleFunc("POST /api/v1/missing", s.missing)
@@ -61,7 +61,7 @@ func (s *server) handler(token string) http.Handler {
 
 var digest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-func (s *server) missing(w http.ResponseWriter, r *http.Request) {
+func (s *Server) missing(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Hashes []string `json:"hashes"`
 	}
@@ -84,7 +84,7 @@ func (s *server) missing(w http.ResponseWriter, r *http.Request) {
 	}
 	respond(w, 200, map[string][]string{"missing": missing})
 }
-func (s *server) upload(w http.ResponseWriter, r *http.Request) {
+func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	hash := r.PathValue("hash")
 	if !digest.MatchString(hash) {
 		fail(w, 400, "Invalid digest")
@@ -125,7 +125,7 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) {
 func safe(name string) bool {
 	return fs.ValidPath(name) && name != "." && !strings.ContainsAny(name, "\\:\x00")
 }
-func (s *server) submit(w http.ResponseWriter, r *http.Request) {
+func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
 	var req request
 	if !decode(w, r, &req) {
 		return
@@ -169,7 +169,7 @@ func (s *server) submit(w http.ResponseWriter, r *http.Request) {
 	req.Files = nil
 	respond(w, 202, job{ID: id, request: req, Status: "queued"})
 }
-func (s *server) list(w http.ResponseWriter, r *http.Request) {
+func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.Query(fields + "ORDER BY seq DESC")
 	if err != nil {
 		internal(w, err)
@@ -191,7 +191,7 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 	}
 	respond(w, 200, jobs)
 }
-func (s *server) status(w http.ResponseWriter, r *http.Request) {
+func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if r.Method == "POST" {
 		if err := s.cancelJob(id); err != nil {
@@ -210,7 +210,7 @@ func (s *server) status(w http.ResponseWriter, r *http.Request) {
 	}
 	respond(w, 200, j)
 }
-func (s *server) outputs(w http.ResponseWriter, r *http.Request) {
+func (s *Server) outputs(w http.ResponseWriter, r *http.Request) {
 	j, err := s.get(r.PathValue("id"))
 	if err != nil {
 		fail(w, 404, "Unknown job")
