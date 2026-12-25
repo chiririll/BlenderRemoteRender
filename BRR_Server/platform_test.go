@@ -18,7 +18,7 @@ func TestServerDataDir(t *testing.T) {
 		other.Close()
 		t.Fatal("second server acquired the same directory")
 	}
-	s, err := openServer(dir, "blender", time.Minute, 1024)
+	s, err := openServer(dir, "blender", "", time.Minute, 1024)
 	if err != nil {
 		t.Fatal(err)
 	}

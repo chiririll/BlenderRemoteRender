@@ -4,6 +4,32 @@ import sys
 import bpy
 
 
+def configure_gpu():
+    prefs = bpy.context.preferences.addons["cycles"].preferences
+    prefs.compute_device_type = "OPTIX"
+    prefs.refresh_devices()
+
+    gpu_found = False
+
+    for device in prefs.devices:
+        device.use = device.type == "OPTIX"
+        gpu_found |= device.use
+
+        print(
+            f"Device: {device.name}, "
+            f"type: {device.type}, "
+            f"enabled: {device.use}",
+            flush=True,
+        )
+
+    if not gpu_found:
+        raise RuntimeError("No compatible GPU found")
+
+    for scene in bpy.data.scenes:
+        if scene.render.engine == "CYCLES":
+            scene.cycles.device = "GPU"
+
+
 def redirect_node(node, directory):
     os.makedirs(directory, exist_ok=True)
     if hasattr(node, "base_path"):

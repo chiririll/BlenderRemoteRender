@@ -12,6 +12,8 @@ import (
 	"strconv"
 
 	"time"
+
+	"github.com/anmitsu/go-shlex"
 )
 
 //go:embed worker.py
@@ -19,7 +21,7 @@ var blenderScript string
 
 // runBlender requires an exclusive, server-owned job directory. The optional
 // progress callback runs synchronously and must return promptly.
-func runBlender(ctx context.Context, executable, workDir, blendFile string, animation bool, frame int, progress func(float64)) error {
+func runBlender(ctx context.Context, executable, extra_flags, workDir, blendFile string, animation bool, frame int, progress func(float64)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -69,9 +71,18 @@ func runBlender(ctx context.Context, executable, workDir, blendFile string, anim
 	}
 	defer log.Close()
 
-	cmd := exec.CommandContext(ctx, executable, "--background", "--factory-startup", "--disable-autoexec",
-		"--python-exit-code", "1", "--python-expr", blenderScript, "--",
-		blend, output, strconv.FormatBool(animation), strconv.Itoa(frame))
+	flags, err := shlex.Split(extra_flags, false)
+	if err != nil {
+		return err
+	}
+
+	args := []string{"--background", "--factory-startup", "--disable-autoexec"}
+
+	args = append(args, flags...)
+	args = append(args, "--python-exit-code", "1", "--python-expr", blenderScript)
+	args = append(args, "--", blend, output, strconv.FormatBool(animation), strconv.Itoa(frame))
+
+	cmd := exec.CommandContext(ctx, executable, args...)
 	cmd.Dir = workDir
 	configureCancellation(cmd)
 	cmd.WaitDelay = 2 * time.Second

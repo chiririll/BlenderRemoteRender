@@ -81,7 +81,7 @@ func TestRunBlender(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			var got []float64
-			err := runBlender(ctx, exe, dir, testBlend, mode == "animation", -3, func(v float64) {
+			err := runBlender(ctx, exe, "", dir, testBlend, mode == "animation", -3, func(v float64) {
 				got = append(got, v)
 				if mode == "hang" && v == 0.75 {
 					cancel()
@@ -129,7 +129,7 @@ func TestRunBlenderRejectsUnsafeInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, file := range []string{outside, "../outside.blend", "link.blend", "nested"} {
-		if err := runBlender(context.Background(), exe, dir, file, false, -3, nil); err == nil {
+		if err := runBlender(context.Background(), exe, "", dir, file, false, -3, nil); err == nil {
 			t.Errorf("accepted %s", file)
 		}
 	}
