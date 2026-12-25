@@ -67,7 +67,7 @@ def redirect_compositor(output):
 
 
 def main():
-    blend, output, animation, frame = sys.argv[sys.argv.index("--") + 1:]
+    blend, output, animation, frame = sys.argv[sys.argv.index("--") + 1:][:4]
     result = bpy.ops.wm.open_mainfile(filepath=blend, load_ui=False, use_scripts=False)
     if "FINISHED" not in result:
         raise RuntimeError("Could not open blend file")

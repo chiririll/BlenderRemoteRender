@@ -22,6 +22,7 @@ func main() {
 	data := flag.String("data", "brr-data", "private job and cache directory")
 	binary := flag.String("blender", "blender", "Blender executable")
 	flags := flag.String("flags", "", "Blender additional startup flags")
+	post_flags := flag.String("postflags", "", "Blender additional flags after --")
 	timeout := flag.Duration("timeout", 48*time.Hour, "maximum time per job")
 	limit := flag.Int64("max-gib", 50, "maximum input GiB per job or upload")
 	flag.Parse()
@@ -54,7 +55,7 @@ func main() {
 		log.Fatal("cannot exclusively lock data directory: ", err)
 	}
 	defer lock.Close()
-	s, err := openServer(*data, exe, *flags, *timeout, *limit<<30)
+	s, err := openServer(*data, exe, *flags, *post_flags, *timeout, *limit<<30)
 	if err != nil {
 		log.Fatal(err)
 	}

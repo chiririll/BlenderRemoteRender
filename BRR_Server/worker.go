@@ -21,7 +21,7 @@ var blenderScript string
 
 // runBlender requires an exclusive, server-owned job directory. The optional
 // progress callback runs synchronously and must return promptly.
-func runBlender(ctx context.Context, executable, extra_flags, workDir, blendFile string, animation bool, frame int, progress func(float64)) error {
+func runBlender(ctx context.Context, executable, extra_flags, post_extra_flags, workDir, blendFile string, animation bool, frame int, progress func(float64)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -76,11 +76,18 @@ func runBlender(ctx context.Context, executable, extra_flags, workDir, blendFile
 		return err
 	}
 
+	post_flags, err := shlex.Split(post_extra_flags, false)
+	if err != nil {
+		return err
+	}
+
 	args := []string{"--background", "--factory-startup", "--disable-autoexec"}
 
 	args = append(args, flags...)
 	args = append(args, "--python-exit-code", "1", "--python-expr", blenderScript)
-	args = append(args, "--", blend, output, strconv.FormatBool(animation), strconv.Itoa(frame))
+	args = append(args, "--")
+	args = append(args, blend, output, strconv.FormatBool(animation), strconv.Itoa(frame))
+	args = append(args, post_flags...)
 
 	cmd := exec.CommandContext(ctx, executable, args...)
 	cmd.Dir = workDir

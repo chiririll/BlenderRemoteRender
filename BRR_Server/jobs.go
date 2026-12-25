@@ -19,14 +19,15 @@ import (
 )
 
 type server struct {
-	db                      *sql.DB
-	root, executable, flags string
-	timeout                 time.Duration
-	limit                   int64
-	wake                    chan struct{}
-	mu                      sync.Mutex // serialize claiming, cancellation and finalization
-	active                  string
-	cancel                  context.CancelFunc
+	db                *sql.DB
+	root, executable  string
+	flags, post_flags string
+	timeout           time.Duration
+	limit             int64
+	wake              chan struct{}
+	mu                sync.Mutex // serialize claiming, cancellation and finalization
+	active            string
+	cancel            context.CancelFunc
 }
 type request struct {
 	Files     map[string]string `json:"files,omitempty"`
@@ -42,7 +43,7 @@ type job struct {
 	Error    string  `json:"error"`
 }
 
-func openServer(data, executable string, flags string, timeout time.Duration, limit int64) (*server, error) {
+func openServer(data, executable string, flags string, post_flags string, timeout time.Duration, limit int64) (*server, error) {
 	root, err := filepath.Abs(data)
 	if err != nil {
 		return nil, err
@@ -64,7 +65,7 @@ func openServer(data, executable string, flags string, timeout time.Duration, li
 		db.Close()
 		return nil, err
 	}
-	return &server{db: db, root: root, executable: executable, flags: flags, timeout: timeout, limit: limit, wake: make(chan struct{}, 1)}, nil
+	return &server{db: db, root: root, executable: executable, flags: flags, post_flags: post_flags, timeout: timeout, limit: limit, wake: make(chan struct{}, 1)}, nil
 }
 
 const fields = `SELECT id,blend,animation,frame,status,progress,error FROM jobs `
@@ -155,7 +156,7 @@ func (s *server) render(ctx context.Context, j job) error {
 			return err
 		}
 	}
-	return runBlender(ctx, s.executable, s.flags, dir, j.Blend, j.Animation, j.Frame, func(p float64) {
+	return runBlender(ctx, s.executable, s.flags, s.post_flags, dir, j.Blend, j.Animation, j.Frame, func(p float64) {
 		if _, err := s.db.Exec("UPDATE jobs SET progress=? WHERE id=? AND status='rendering'", p, j.ID); err != nil {
 			log.Print(err)
 		}
