@@ -19,9 +19,6 @@ jobs:
             runner: ubuntu-24.04
           - target: linux-arm64
             runner: ubuntu-24.04-arm
-          - target: windows-x64
-            runner: windows-2025
-            suffix: .exe
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -41,9 +38,6 @@ jobs:
       - name: Package Linux server
         if: runner.os == 'Linux'
         run: tar -czf brr-server-${{ matrix.target }}.tar.gz brr-server brr.service
-      - name: Package Windows server
-        if: runner.os == 'Windows'
-        run: Compress-Archive -Path brr-server.exe -DestinationPath brr-server-${{ matrix.target }}.zip
       - uses: actions/upload-artifact@v7
         with:
           name: server-${{ matrix.target }}
@@ -87,5 +81,4 @@ jobs:
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
             dist/brr-server-linux-x64.tar.gz \
             dist/brr-server-linux-arm64.tar.gz \
-            dist/brr-server-windows-x64.zip \
             dist/BRR_Client.zip

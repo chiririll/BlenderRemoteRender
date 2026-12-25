@@ -1,14 +1,14 @@
 # Blender Render Remote
 
-`BRR_Client` is a Blender 5.2+ extension. `BRR_Server` is a standalone Linux or Windows server that starts one background Blender process per job and none while idle. The previous Target mode, UDP discovery and custom TCP protocol are gone. Upgrade both ends together; the old extension cannot connect to this API.
+`BRR_Client` is a Blender 5.2+ extension. `BRR_Server` is a standalone Linux server that starts one background Blender process per job and none while idle. The previous Target mode, UDP discovery and custom TCP protocol are gone. Upgrade both ends together; the old extension cannot connect to this API.
 
 ## Download builds
 
-From **GitHub → Releases**, download `BRR_Client.zip` and the server archive for your machine: `brr-server-linux-x64.tar.gz`, `brr-server-linux-arm64.tar.gz`, or `brr-server-windows-x64.zip`. Extract the server archive but leave the add-on zipped. The workflow runs only when a Git tag is pushed. After all builds and tests pass, it publishes a GitHub Release for that tag with all four packages.
+From **GitHub → Releases**, download `BRR_Client.zip` and the server archive for your machine: `brr-server-linux-x64.tar.gz` or `brr-server-linux-arm64.tar.gz`. Extract the server archive but leave the add-on zipped. The workflow runs only when a Git tag is pushed. After all builds and tests pass, it publishes a GitHub Release for that tag with all four packages.
 
 ## Run the server
 
-Install Blender (preferably the same version as the client). If building from source, install Go 1.25+ and a C compiler for SQLite, then run `go build -o brr-server .` from `BRR_Server/` (`-o brr-server.exe` on Windows).
+Install Blender (preferably the same version as the client). If building from source, install Go 1.25+ and a C compiler for SQLite, then run `go build -o brr-server .` from `BRR_Server/`.
 
 Generate a random token:
 
@@ -23,8 +23,6 @@ read -rs -p 'BRR token: ' BRR_TOKEN
 export BRR_TOKEN
 ./brr-server -blender /usr/bin/blender
 ```
-
-On Windows with PowerShell 7, use `$env:BRR_TOKEN = Read-Host 'BRR token' -MaskInput`, then run `.\brr-server.exe -blender 'C:\Program Files\Blender Foundation\Blender 5.2\blender.exe'`. Adjust the executable path if necessary. The default listener is **HTTP on 127.0.0.1:8080**; use a TLS reverse proxy or private tunnel for other machines. The server never requires a desktop Blender session. `-listen`, `-data` (default `./brr-data`), `-timeout` (48h per job) and `-max-gib` (50 GiB per upload and per input snapshot) are configurable. Only one daemon may own a local data directory.
 
 ### Optional: start at boot
 
