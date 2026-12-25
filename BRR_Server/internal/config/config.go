@@ -21,10 +21,11 @@ type Config struct {
 }
 
 type Server struct {
-	Listen  string   `toml:"listen"`
-	DataDir string   `toml:"data_dir"`
-	Timeout duration `toml:"job_timeout"`
-	MaxGiB  int64    `toml:"max_gib"`
+	Listen             string   `toml:"listen"`
+	DataDir            string   `toml:"data_dir"`
+	Timeout            duration `toml:"job_timeout"`
+	BlenderIdleTimeout duration `toml:"blender_idle_timeout"`
+	MaxGiB             int64    `toml:"max_gib"`
 }
 
 type duration struct{ time.Duration }
@@ -37,7 +38,7 @@ func (d *duration) UnmarshalText(text []byte) error {
 
 func defaults() Config {
 	return Config{
-		Server:  Server{Listen: "127.0.0.1:8080", DataDir: "brr-data", Timeout: duration{48 * time.Hour}, MaxGiB: 50},
+		Server:  Server{Listen: "127.0.0.1:8080", DataDir: "brr-data", Timeout: duration{48 * time.Hour}, BlenderIdleTimeout: duration{time.Minute}, MaxGiB: 50},
 		Blender: blender.Options{Executable: "blender", Device: "project"},
 	}
 }
@@ -51,6 +52,7 @@ func Bind(fs *pflag.FlagSet) *Flags {
 	fs.StringVarP(&s.Listen, "listen", "l", s.Listen, "HTTP address behind a TLS reverse proxy")
 	fs.StringVarP(&s.DataDir, "data", "d", s.DataDir, "Private job and cache directory")
 	fs.DurationVarP(&s.Timeout.Duration, "timeout", "t", s.Timeout.Duration, "Maximum time per job")
+	fs.DurationVar(&s.BlenderIdleTimeout.Duration, "blender-idle-timeout", s.BlenderIdleTimeout.Duration, "Keep Blender alive between jobs for this long (0 disables reuse)")
 	fs.Int64Var(&s.MaxGiB, "max-gib", s.MaxGiB, "Maximum input GiB per job or upload")
 	fs.StringVarP(&b.Executable, "blender", "b", b.Executable, "Blender executable")
 	fs.StringVarP(&b.Device, "cycles-device", "g", b.Device, "Cycles device: project, CPU, CUDA, OPTIX, HIP, ONEAPI, METAL (GPU types allow +CPU)")
@@ -84,6 +86,9 @@ func (f *Flags) Load() (Config, error) {
 	}
 	if changed("timeout") {
 		cfg.Server.Timeout = f.values.Server.Timeout
+	}
+	if changed("blender-idle-timeout") {
+		cfg.Server.BlenderIdleTimeout = f.values.Server.BlenderIdleTimeout
 	}
 	if changed("max-gib") {
 		cfg.Server.MaxGiB = f.values.Server.MaxGiB
@@ -144,6 +149,9 @@ func (cfg *Config) validate() error {
 	}
 	if s.Timeout.Duration <= 0 || s.MaxGiB <= 0 || s.MaxGiB > 1<<30 {
 		return errors.New("job timeout must be positive and max-gib must be between 1 and 1073741824")
+	}
+	if s.BlenderIdleTimeout.Duration < 0 {
+		return errors.New("Blender idle timeout must not be negative")
 	}
 	b.Device = strings.ToUpper(strings.TrimSpace(b.Device))
 	switch strings.TrimSuffix(b.Device, "+CPU") {

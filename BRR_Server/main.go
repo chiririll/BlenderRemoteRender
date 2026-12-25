@@ -82,7 +82,7 @@ func run(ctx context.Context, cfg config.Config) error {
 	defer stop()
 	api := &http.Server{Handler: s.Handler(token), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute, ReadTimeout: 6 * time.Hour}
 	done := make(chan struct{})
-	go func() { defer close(done); s.Run(ctx) }()
+	go func() { defer close(done); s.Run(ctx, cfg.Server.BlenderIdleTimeout.Duration) }()
 	go func() {
 		log.Print("Listening on ", listener.Addr())
 		if err := api.Serve(listener); !errors.Is(err, http.ErrServerClosed) {

@@ -7,7 +7,7 @@ from time import monotonic
 import bpy
 from bpy.props import StringProperty
 
-from .client import ACTIVE, Client
+from .client import ACTIVE, Client, REMOTE_ENGINES
 from .file_sync import project_files, snapshot
 
 
@@ -66,9 +66,10 @@ def worker(events, client, action, identifier, payload):
         if action == 'CONNECT':
             events.put(('jobs', client.connect()))
         elif action in {'STILL', 'ANIMATION'}:
-            project, frame = payload
+            project, frame, engine, scene = payload
             files, blend = project_files(*project)
-            events.put(('job', client.submit(files, blend, action == 'ANIMATION', frame, notify)))
+            events.put(('job', client.submit(files, blend, action == 'ANIMATION', frame, notify,
+                                             engine=engine, scene=scene)))
         elif action == 'DOWNLOAD':
             events.put(('download', client.download(identifier, payload, notify)))
         else:
@@ -89,7 +90,10 @@ def start(context, action):
         client = Client(prefs.url, prefs.token)
         payload = None
         if action in {'STILL', 'ANIMATION'}:
-            payload = snapshot(bpy, context.window_manager.brr_project), context.scene.frame_current
+            scene = context.scene
+            engine = REMOTE_ENGINES.get(scene.render.engine, '')
+            payload = (snapshot(bpy, context.window_manager.brr_project), scene.frame_current,
+                       engine, scene.name if engine else '')
         elif action == 'DOWNLOAD':
             if not prefs.downloads:
                 raise ValueError('Choose a download folder first')

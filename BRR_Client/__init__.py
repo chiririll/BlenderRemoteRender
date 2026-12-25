@@ -2,10 +2,12 @@
 
 
 def register():
-    from . import ui
+    from . import engine, ui
     ui.register()
+    engine.register()
 
 
 def unregister():
-    from . import ui
+    from . import engine, ui
+    engine.unregister()
     ui.unregister()

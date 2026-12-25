@@ -27,13 +27,20 @@ from pathlib import Path
 assert 'BRR_TOKEN' not in os.environ
 assert sys.argv[1:6] == ['--background', '--factory-startup', '--disable-autoexec', '--threads', '4']
 assert sys.argv[sys.argv.index('--') + 1:] == ['--cycles-device', 'CUDA', '--cycles-print-stats']
-job = json.loads(os.environ['BRR_RENDER_JOB'])
-assert Path(job['blend']).read_bytes() == b'scene'
-assert Path('input/images/image.png').read_bytes() == b'asset'
-if job['frame'] == 2:
-    time.sleep(30)
-Path(job['output'], 'frame 1.png').write_bytes(b'render')
-print('BRR_DONE')
+assert os.environ['BRR_RENDER_WORKER'] == '1'
+for line in sys.stdin:
+    job = json.loads(line)
+    assert Path(job['blend']).read_bytes() == b'scene'
+    assert Path(job['blend']).with_name('images').joinpath('image.png').read_bytes() == b'asset'
+    if job['frame'] == 2:
+        time.sleep(30)
+    if job.get('result_exr'):
+        assert not job['animation'] and job['engine'] == 'CYCLES' and job['scene'] == 'Still Scene'
+        Path(job['output'], 'brr_result.exr').write_bytes(b'exr')
+    elif job['animation']:
+        assert job['engine'] == 'BLENDER_EEVEE' and job['scene'] == 'Animation Scene'
+    Path(job['output'], 'frame 1.png').write_bytes(b'render')
+    print('BRR_DONE', flush=True)
 ''')
             blender.chmod(0o700)
             config = root / 'test.toml'
@@ -70,9 +77,9 @@ post_args = ["--cycles-print-stats"]
             with asset.open('rb') as stream, self.assertRaisesRegex(RuntimeError, '400'):
                 client.request('PUT', '/blobs/' + digest, upload=stream)
             notifications = []
-            def submit(frame):
+            def submit(frame, animation=False, **settings):
                 return client.submit({'test.blend': blend, 'images/image.png': asset}, 'test.blend',
-                                     False, frame, notifications.append)['id']
+                                     animation, frame, notifications.append, **settings)['id']
 
             def wait(identifier, status):
                 for _ in range(200):
@@ -88,6 +95,12 @@ post_args = ["--cycles-print-stats"]
             self.assertEqual((Path(directory) / 'frame 1.png').read_bytes(), b'render')
             with self.assertRaisesRegex(RuntimeError, '400'):
                 client.request('POST', '/jobs', {'blend_file': '../bad.blend', 'files': {'../bad.blend': digest}})
+            with self.assertRaisesRegex(RuntimeError, 'Unsupported render engine'):
+                submit(1, engine='BRR_CYCLES')
+            with self.assertRaisesRegex(RuntimeError, 'Invalid render settings'):
+                submit(1, animation=True, engine='CYCLES', result_exr=True)
+            animation = submit(1, animation=True, engine='BLENDER_EEVEE', scene='Animation Scene')
+            wait(animation, 'completed')
             notifications.clear()
             running = submit(2)
             wait(running, 'rendering')
@@ -96,7 +109,7 @@ post_args = ["--cycles-print-stats"]
             self.assertEqual(client.status(running, cancel=True)['status'], 'cancelled')
             active = submit(2)
             wait(active, 'rendering')
-            pending = submit(1)
+            pending = submit(1, engine='CYCLES', scene='Still Scene', result_exr=True)
             self.assertFalse(any(n.startswith('Uploading') for n in notifications))
             proc.terminate()
             self.assertEqual(proc.wait(10), 0)
@@ -105,6 +118,9 @@ post_args = ["--cycles-print-stats"]
             wait(pending, 'completed')
             self.assertEqual(client.status(active)['status'], 'interrupted')
             self.assertEqual(client.connect()[0]['id'], pending)
+            directory = Path(client.download(pending, root, notifications.append, only='brr_result.exr'))
+            self.assertEqual([p.name for p in directory.iterdir()], ['brr_result.exr'])
+            self.assertEqual((directory / 'brr_result.exr').read_bytes(), b'exr')
 
 
 if __name__ == '__main__':

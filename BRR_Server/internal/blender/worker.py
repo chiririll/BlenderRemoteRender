@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 
 import bpy
 
@@ -40,15 +41,20 @@ def redirect_compositor(output):
                 redirect_node(node, os.path.join(output, f"compositor_{count}"))
 
 
-def main():
-    job = json.loads(os.environ.pop("BRR_RENDER_JOB"))
+def render_job(job):
     output, animation, frame = job["output"], job["animation"], job["frame"]
     result = bpy.ops.wm.open_mainfile(filepath=job["blend"], load_ui=False, use_scripts=False)
     if "FINISHED" not in result:
         raise RuntimeError("Could not open blend file")
 
-    scene = bpy.context.scene
+    scene_name = job.get("scene")
+    scene = bpy.data.scenes.get(scene_name) if scene_name else bpy.context.scene
+    if scene is None:
+        raise ValueError(f"Scene not found: {scene_name!r}")
     render = scene.render
+    if engine := job.get("engine"):
+        render.engine = engine
+
 
     if animation:
         total = len(range(scene.frame_start, scene.frame_end + 1, scene.frame_step))
@@ -61,6 +67,14 @@ def main():
         if render.is_movie_format:
             render.image_settings.file_format = "PNG"
         render.filepath = os.path.join(output, f"render_{scene.frame_current:04d}")
+        if job.get("result_exr"):
+            if render.use_border or render.use_multiview:
+                raise ValueError("Remote Render Result does not support render borders or multiview")
+            render.image_settings.file_format = "OPEN_EXR"
+            render.image_settings.color_mode = "RGBA"
+            render.image_settings.color_depth = "32"
+            render.filepath = os.path.join(output, "brr_result")
+
     render.use_file_extension = True
     render.use_overwrite = True
     render.use_placeholder = False
@@ -78,11 +92,29 @@ def main():
             print(f"\nBRR_PROGRESS {completed / total}", flush=True)
 
     bpy.app.handlers.render_write.append(written)
-    result = bpy.ops.render.render(animation=animation, write_still=not animation)
-    if "FINISHED" not in result:
-        raise RuntimeError("Render cancelled or failed")
+    try:
+        result = bpy.ops.render.render(animation=animation, write_still=not animation, scene=scene.name)
+        if "FINISHED" not in result:
+            raise RuntimeError("Render cancelled or failed")
+    finally:
+        bpy.app.handlers.render_write.remove(written)
 
-    print("\nBRR_DONE", flush=True)
+
+def main():
+    if os.environ.pop("BRR_RENDER_WORKER", None) != "1":
+        render_job(json.loads(os.environ.pop("BRR_RENDER_JOB")))
+        print("\nBRR_DONE", flush=True)
+        return
+
+    startup_dir = os.getcwd()
+    for line in sys.stdin:
+        job = json.loads(line)
+        os.chdir(os.path.dirname(job["output"]))
+        try:
+            render_job(job)
+        finally:
+            os.chdir(startup_dir)
+        print("\nBRR_DONE", flush=True)
 
 
 main()

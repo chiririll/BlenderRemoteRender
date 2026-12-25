@@ -34,11 +34,15 @@ type Server struct {
 	active  string
 	cancel  context.CancelFunc
 }
+type jobInputs struct {
+	Files map[string]string `json:"files,omitempty"`
+	blender.RenderSettings
+}
 type request struct {
-	Files     map[string]string `json:"files,omitempty"`
-	Blend     string            `json:"blend_file"`
-	Animation bool              `json:"animation"`
-	Frame     int               `json:"frame"`
+	jobInputs
+	Blend     string `json:"blend_file"`
+	Animation bool   `json:"animation"`
+	Frame     int    `json:"frame"`
 }
 type job struct {
 	ID string `json:"id"`
@@ -122,8 +126,12 @@ func (s *Server) claim(ctx context.Context) (context.Context, job, error) {
 	if err = s.db.QueryRow("SELECT manifest FROM jobs WHERE id=?", j.ID).Scan(&manifest); err != nil {
 		return nil, j, err
 	}
-	if err = json.Unmarshal(manifest, &j.Files); err != nil {
-		return nil, j, err
+	if err = json.Unmarshal(manifest, &j.jobInputs); err != nil || j.Files == nil {
+		// Older jobs stored just the file map, without render settings.
+		j.jobInputs = jobInputs{}
+		if err = json.Unmarshal(manifest, &j.Files); err != nil {
+			return nil, j, err
+		}
 	}
 	if _, err = s.db.Exec("UPDATE jobs SET status='rendering' WHERE id=?", j.ID); err != nil {
 		return nil, j, err
@@ -132,7 +140,9 @@ func (s *Server) claim(ctx context.Context) (context.Context, job, error) {
 	ctx, s.cancel = context.WithTimeout(ctx, s.timeout)
 	return ctx, j, nil
 }
-func (s *Server) Run(ctx context.Context) {
+func (s *Server) Run(ctx context.Context, blenderIdleTimeout time.Duration) {
+	runner := blender.NewRunner(s.blender, blenderIdleTimeout)
+	defer runner.Close()
 	for ctx.Err() == nil {
 		task, j, err := s.claim(ctx)
 		if err != nil {
@@ -147,7 +157,7 @@ func (s *Server) Run(ctx context.Context) {
 			}
 			continue
 		}
-		err = s.render(task, j)
+		err = s.render(task, j, runner)
 		status, message := "completed", ""
 		if err != nil {
 			status, message = "failed", err.Error()
@@ -166,7 +176,7 @@ func (s *Server) Run(ctx context.Context) {
 		}
 	}
 }
-func (s *Server) render(ctx context.Context, j job) error {
+func (s *Server) render(ctx context.Context, j job, runner *blender.Runner) error {
 	dir := filepath.Join(s.root, j.ID)
 	input := filepath.Join(dir, "input")
 	if err := os.MkdirAll(filepath.Join(dir, "output"), 0700); err != nil {
@@ -182,11 +192,11 @@ func (s *Server) render(ctx context.Context, j job) error {
 			return err
 		}
 	}
-	return s.blender.Render(ctx, dir, j.Blend, j.Animation, j.Frame, func(p float64) {
+	return runner.Render(ctx, dir, j.Blend, j.Animation, j.Frame, func(p float64) {
 		if _, err := s.db.Exec("UPDATE jobs SET progress=? WHERE id=? AND status='rendering'", p, j.ID); err != nil {
 			log.Print(err)
 		}
-	})
+	}, j.RenderSettings)
 }
 func copyInput(ctx context.Context, src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0700); err != nil {

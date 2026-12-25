@@ -1,6 +1,6 @@
 # Blender Render Remote
 
-`BRR_Client` is a Blender 5.2+ extension. `BRR_Server` is a standalone server for Linux and Windows that starts one background Blender process per job and none while idle. The previous Target mode, UDP discovery and custom TCP protocol are gone. Upgrade both ends together; the old extension cannot connect to this API.
+`BRR_Client` is a Blender 5.2+ extension. `BRR_Server` is a standalone server for Linux and Windows that starts Blender on demand and reuses its background process for nearby jobs. The previous Target mode, UDP discovery and custom TCP protocol are gone. Upgrade both ends together; the old extension cannot connect to this API.
 
 ## Download builds
 
@@ -94,9 +94,16 @@ render.example.com {
 5. Save the file. Try **Still** with a simple scene first. **Animation** uses the saved scene's frame range. The client hashes project files and only uploads missing content.
 6. Once submitted you can close Blender. Reconnect, select the job, choose **Downloads**, and click **Download Outputs** after completion. Each download creates a new subfolder. Output names are normalized by the worker; progress is frame-based, not per sample.
 
+### Render from Blender’s Render menu
+
+Choose **Cycles (Remote)** or **EEVEE (Remote)** in Blender’s Render Engine dropdown after configuring the BRR connection. Set native engine options (and any panels not shown for remote engines) before switching, then save the file. The server renders the saved scene using the corresponding native engine; it does not need the BRR extension installed in Blender.
+
+- **F12 / Render Image** submits the current frame, waits for completion, and loads a Combined EXR into Blender’s Render Result. Esc requests cancellation once a job has been submitted; it cannot interrupt an individual HTTP request already in progress. Render passes, render borders, and multiview results are not supported by this path. Use the panel to render and download those outputs instead.
+- **Ctrl+F12 / Render → Render Animation Remotely** submits one detached job using the saved frame range and output settings. Follow it and download the files from the BRR panel. The normal animation shortcut is unchanged when a native engine is selected.
+
 ## Storage and recovery
 
-SQLite stores job history and the FIFO queue. Immutable SHA-256 blobs in `blobs/` supply private input copies for each render. Job directories contain `render.log` and `output/`. Cancellation stops the process; partial files are not offered for download. Queued jobs survive restarts. Interrupted renders are marked `interrupted` and must be resubmitted.
+SQLite stores job history and the FIFO queue. Immutable SHA-256 blobs in `blobs/` supply private input copies for each render. Job directories contain `render.log` and `output/`. After a successful job, Blender stays alive for up to 60 seconds to avoid another startup. Every job still opens its own staged `.blend` file. Set `--blender-idle-timeout 0` (or `blender_idle_timeout = "0s"` in the TOML `[server]` section) to launch a fresh process per job, or use a duration like `2m` to change the timeout. A warm process may retain RAM and VRAM until it exits. Cancellation or failure discards the worker; partial files are not offered for download. Queued jobs survive restarts. Interrupted renders are marked `interrupted` and must be resubmitted.
 
 There is **no automatic eviction or total disk quota**. Monitor free space for cached inputs, working copies, logs and outputs. Do not delete blobs needed by queued jobs. To reset everything, stop the daemon and move the entire data directory to a backup before restarting.
 

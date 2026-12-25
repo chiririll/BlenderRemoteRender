@@ -130,6 +130,16 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
+	switch req.Engine {
+	case "", "CYCLES", "BLENDER_EEVEE":
+	default:
+		fail(w, 400, "Unsupported render engine")
+		return
+	}
+	if (req.ResultEXR && (req.Animation || req.Engine == "")) || strings.ContainsRune(req.Scene, '\x00') {
+		fail(w, 400, "Invalid render settings")
+		return
+	}
 	if req.Files[req.Blend] == "" || !strings.HasSuffix(strings.ToLower(req.Blend), ".blend") {
 		fail(w, 400, "Missing blend file")
 		return
@@ -151,7 +161,7 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	manifest, err := json.Marshal(req.Files)
+	manifest, err := json.Marshal(req.jobInputs)
 	if err != nil {
 		internal(w, err)
 		return
@@ -166,7 +176,7 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
 	case s.wake <- struct{}{}:
 	default:
 	}
-	req.Files = nil
+	req.jobInputs = jobInputs{}
 	respond(w, 202, job{ID: id, request: req, Status: "queued"})
 }
 func (s *Server) list(w http.ResponseWriter, r *http.Request) {

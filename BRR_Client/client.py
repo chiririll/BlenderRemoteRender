@@ -11,6 +11,7 @@ import shutil
 import tempfile
 from urllib.parse import quote, urlsplit
 
+REMOTE_ENGINES = {'BRR_CYCLES': 'CYCLES', 'BRR_EEVEE': 'BLENDER_EEVEE'}
 ACTIVE = {'queued', 'rendering'}
 STATUSES = ACTIVE | {'completed', 'failed', 'cancelled', 'interrupted'}
 CHUNK = 1024 * 1024
@@ -116,7 +117,7 @@ class Client:
         job = self.request('POST', path + '/cancel') if cancel else self.request('GET', path)
         return validate_job(job, identifier)
 
-    def submit(self, files, blend, animation, frame, notify):
+    def submit(self, files, blend, animation, frame, notify, *, engine='', scene='', result_exr=False):
         manifest, sources = {}, {}
         for index, (name, source) in enumerate(files.items(), 1):
             notify(f'Hashing {index}/{len(files)}')
@@ -134,11 +135,16 @@ class Client:
             with sources[digest].open('rb') as stream:
                 self.request('PUT', '/blobs/' + digest, upload=stream)
         notify('Submitting render')
-        return validate_job(self.request('POST', '/jobs', {
-            'files': manifest, 'blend_file': blend, 'animation': animation, 'frame': frame,
-        }))
+        payload = {'files': manifest, 'blend_file': blend, 'animation': animation, 'frame': frame}
+        if engine:
+            payload['engine'] = engine
+        if scene:
+            payload['scene'] = scene
+        if result_exr:
+            payload['result_exr'] = True
+        return validate_job(self.request('POST', '/jobs', payload))
 
-    def download(self, identifier, directory, notify):
+    def download(self, identifier, directory, notify, *, only=None):
         endpoint = '/jobs/' + job_id(identifier) + '/outputs'
         outputs = self.request('GET', endpoint)
         if not isinstance(outputs, list) or not outputs:
@@ -150,6 +156,10 @@ class Client:
             if name in files or type(size) is not int or size < 0:
                 raise ValueError('Invalid output listing')
             files[name] = size
+        if only is not None:
+            if only not in files:
+                raise ValueError(f'Remote job did not produce {only}')
+            files = {only: files[only]}
         parent = Path(directory).resolve()
         parent.mkdir(parents=True, exist_ok=True)
         # A fresh private tree avoids existing symlinks and never replaces earlier downloads.

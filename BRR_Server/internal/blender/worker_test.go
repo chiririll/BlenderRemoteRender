@@ -38,8 +38,31 @@ func init() {
 		fmt.Fprintln(os.Stderr, "unexpected Blender argv", os.Args[1:])
 		os.Exit(9)
 	}
+	if mode == "warm" {
+		if os.Getenv("BRR_RENDER_WORKER") != "1" {
+			os.Exit(11)
+		}
+		decoder := json.NewDecoder(os.Stdin)
+		for {
+			var job renderJob
+			if err := decoder.Decode(&job); err != nil {
+				os.Exit(12)
+			}
+			if _, err := os.Stat(job.Blend); err != nil {
+				panic(err)
+			}
+			fmt.Println("BRR_PROGRESS 0.5")
+			if job.Frame == -1 {
+				time.Sleep(time.Minute)
+			}
+			if err := os.WriteFile(filepath.Join(job.Output, "frame.png"), []byte("fake"), 0600); err != nil {
+				panic(err)
+			}
+			fmt.Println("BRR_DONE")
+		}
+	}
 	var got renderJob
-	wantJob := renderJob{filepath.Join(dir, "input", testBlend), filepath.Join(dir, "output"), mode == "animation", -3}
+	wantJob := renderJob{Blend: filepath.Join(dir, "input", testBlend), Output: filepath.Join(dir, "output"), Animation: mode == "animation", Frame: -3}
 	if err := json.Unmarshal([]byte(os.Getenv("BRR_RENDER_JOB")), &got); err != nil ||
 		!samePath(got.Blend, wantJob.Blend) || !samePath(got.Output, wantJob.Output) ||
 		got.Animation != wantJob.Animation || got.Frame != wantJob.Frame {
@@ -97,6 +120,63 @@ func workerJob(t *testing.T, mode string) (string, string) {
 		t.Fatal(err)
 	}
 	return exe, dir
+}
+
+func TestWarmWorker(t *testing.T) {
+	exe, first := workerJob(t, "warm")
+	runner := NewRunner(Options{Executable: exe}, time.Minute)
+	defer runner.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	render := func(dir string) {
+		t.Helper()
+		var progress []float64
+		if err := runner.Render(ctx, dir, testBlend, false, 1, func(v float64) {
+			progress = append(progress, v)
+		}, RenderSettings{}); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(progress, []float64{0, 0.5, 1}) {
+			t.Fatalf("unexpected progress: %v", progress)
+		}
+	}
+	render(first)
+	original := runner.proc
+	_, second := workerJob(t, "warm")
+	runner.idle = 100 * time.Millisecond
+	render(second)
+	if runner.proc != original {
+		t.Fatal("Blender was not reused")
+	}
+	select {
+	case <-original.exited:
+	case <-ctx.Done():
+		t.Fatal("idle Blender did not exit")
+	}
+	_, third := workerJob(t, "warm")
+	runner.idle = time.Minute
+	render(third)
+	if runner.proc == original {
+		t.Fatal("expired worker was reused")
+	}
+
+	_, fourth := workerJob(t, "warm")
+	active := runner.proc
+	task, stop := context.WithCancel(ctx)
+	defer stop()
+	err := runner.Render(task, fourth, testBlend, false, -1, func(v float64) {
+		if v == 0.5 {
+			stop()
+		}
+	}, RenderSettings{})
+	if !errors.Is(err, context.Canceled) || runner.proc != nil {
+		t.Fatalf("cancel did not discard worker: %v", err)
+	}
+	select {
+	case <-active.exited:
+	default:
+		t.Fatal("cancelled worker was not reaped")
+	}
 }
 
 func TestRunBlender(t *testing.T) {

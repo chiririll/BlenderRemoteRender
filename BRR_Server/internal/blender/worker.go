@@ -26,16 +26,27 @@ type Options struct {
 	PostArgs   []string `toml:"post_args"`
 }
 
+type RenderSettings struct {
+	Engine    string `json:"engine,omitempty"`
+	Scene     string `json:"scene,omitempty"`
+	ResultEXR bool   `json:"result_exr,omitempty"`
+}
+
 type renderJob struct {
 	Blend     string `json:"blend"`
 	Output    string `json:"output"`
 	Animation bool   `json:"animation"`
 	Frame     int    `json:"frame"`
+	RenderSettings
 }
 
 // Render requires an exclusive, server-owned job directory. The optional
 // progress callback runs synchronously and must return promptly.
 func (opts Options) Render(ctx context.Context, workDir, blendFile string, animation bool, frame int, progress func(float64)) error {
+	return opts.render(ctx, workDir, blendFile, animation, frame, progress, nil, RenderSettings{})
+}
+
+func (opts Options) render(ctx context.Context, workDir, blendFile string, animation bool, frame int, progress func(float64), runner *Runner, settings RenderSettings) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -87,37 +98,21 @@ func (opts Options) Render(ctx context.Context, workDir, blendFile string, anima
 
 	// Only Blender/add-on options belong in argv; the embedded script gets its
 	// job data separately so Cycles cannot mistake it for an option or value.
-	payload, err := json.Marshal(renderJob{Blend: blend, Output: output, Animation: animation, Frame: frame})
+	payload, err := json.Marshal(renderJob{Blend: blend, Output: output, Animation: animation, Frame: frame, RenderSettings: settings})
 	if err != nil {
 		return err
 	}
-	args := []string{"--background", "--factory-startup", "--disable-autoexec"}
-	args = append(args, opts.Args...)
-	args = append(args, "--python-exit-code", "1", "--python-expr", blenderScript, "--")
-	if opts.Device != "" && opts.Device != "project" {
-		args = append(args, "--cycles-device", opts.Device)
-	}
-	args = append(args, opts.PostArgs...)
-
-	cmd := exec.CommandContext(ctx, opts.Executable, args...)
-	cmd.Dir = workDir
-	cmd.Env = append(cmd.Environ(), "BRR_RENDER_JOB="+string(payload))
-	platform.ConfigureCancellation(cmd)
-	cmd.WaitDelay = 2 * time.Second
 	stream := &renderStream{log: log, progress: progress}
-	cmd.Stdout, cmd.Stderr = stream, log
 	if progress != nil {
 		progress(0)
 	}
-	err = cmd.Run()
-	if ctx.Err() != nil {
-		return ctx.Err()
+	if runner != nil {
+		err = runner.run(ctx, payload, stream)
+	} else {
+		err = opts.runOnce(ctx, workDir, payload, stream)
 	}
 	if err != nil {
-		return fmt.Errorf("Blender failed (see render.log): %w", err)
-	}
-	if !stream.done {
-		return errors.New("Blender exited without confirming render completion (see render.log)")
+		return err
 	}
 	files, err = os.ReadDir(output)
 	if err != nil {
@@ -136,6 +131,36 @@ func (opts Options) Render(ctx context.Context, workDir, blendFile string, anima
 		}
 	}
 	return errors.New("Blender produced no main output (see render.log)")
+}
+
+func (opts Options) args() []string {
+	args := []string{"--background", "--factory-startup", "--disable-autoexec"}
+	args = append(args, opts.Args...)
+	args = append(args, "--python-exit-code", "1", "--python-expr", blenderScript, "--")
+	if opts.Device != "" && opts.Device != "project" {
+		args = append(args, "--cycles-device", opts.Device)
+	}
+	return append(args, opts.PostArgs...)
+}
+
+func (opts Options) runOnce(ctx context.Context, workDir string, payload []byte, stream *renderStream) error {
+	cmd := exec.CommandContext(ctx, opts.Executable, opts.args()...)
+	cmd.Dir = workDir
+	cmd.Env = append(cmd.Environ(), "BRR_RENDER_JOB="+string(payload))
+	platform.ConfigureCancellation(cmd)
+	cmd.WaitDelay = 2 * time.Second
+	cmd.Stdout, cmd.Stderr = stream, stream.log
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return fmt.Errorf("Blender failed (see render.log): %w", err)
+	}
+	if !stream.done {
+		return errors.New("Blender exited without confirming render completion (see render.log)")
+	}
+	return nil
 }
 
 // Keep the full log but retain only short control lines between pipe reads.
