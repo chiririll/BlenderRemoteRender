@@ -1,12 +1,12 @@
 schema_version = "1.0.0"
 
-id = "Launch_Render_Remote"
-name = "Launch Render Remote"
-version = "0.5.0"
+id = "BRR"
+name = "Blender Remote Render"
+version = "1.0.0"
 tagline = "Submit Blender projects and download remote renders over HTTP"
-maintainer = "John Einselen <jeinselen@gmail.com>"
-website = "https://github.com/jeinselen/Blender-RenderRemote"
-support = "https://github.com/jeinselen/Blender-RenderRemote/issues"
+maintainer = "chiririll <sstive39@gmail.com>"
+website = "https://github.com/chiririll/BlenderRemoteRender"
+support = "https://github.com/chiririll/BlenderRemoteRender/issues"
 license = ["SPDX:GPL-3.0-or-later"]
 type = "add-on"
 tags = ["Pipeline", "Render", "Scene"]
