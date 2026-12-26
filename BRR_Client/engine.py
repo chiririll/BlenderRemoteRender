@@ -4,7 +4,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import sleep
 
+
 import bpy
+import numpy as np
 
 from . import ui
 from .client import ACTIVE, Client, REMOTE_ENGINES
@@ -17,8 +19,37 @@ class RenderCancelled(Exception):
     pass
 
 
+def preview_pixels(data, width, height):
+    # The worker samples every stride-th pixel, starting at Blender's bottom left.
+    stride = (max(width, height) + 959) // 960
+    rows, cols = ((n + stride - 1) // stride for n in (height, width))
+    import OpenImageIO as oiio
+    with TemporaryDirectory(prefix='brr-preview-') as directory:
+        path = Path(directory) / 'frame.exr'
+        path.write_bytes(data)
+        image = oiio.ImageInput.open(str(path))
+        if not image:
+            raise ValueError('Invalid preview EXR')
+        try:
+            spec = image.spec()
+            if (image.format_name() != 'openexr' or spec.deep or spec.depth != 1
+                    or (spec.width, spec.height) != (cols, rows)
+                    or tuple(spec.channelnames) != ('R', 'G', 'B', 'A')):
+                raise ValueError('Unexpected preview format or dimensions')
+            pixels = image.read_image(oiio.FLOAT)
+            if pixels is None:
+                raise ValueError(image.geterror())
+        finally:
+            image.close()
+    pixels = pixels[::-1]  # EXR scanlines are top-down, Blender passes bottom-up.
+    if stride > 1:
+        pixels = pixels.repeat(stride, axis=0).repeat(stride, axis=1)[:height, :width]
+    return pixels.ravel()
+
+
 def render_still(engine, depsgraph):
-    client = job_id = None
+    client = job_id = result = None
+    loaded = False
 
     def check_cancel(message=None):
         if engine.test_break():
@@ -42,10 +73,29 @@ def render_still(engine, depsgraph):
         job = client.submit(files, blend, False, scene.frame_current, check_cancel,
                             engine=REMOTE_ENGINES[engine.bl_idname], scene=scene.name, result_exr=True)
         job_id = job['id']
+        scale = settings.resolution_percentage
+        width = max(1, settings.resolution_x * scale // 100)
+        height = max(1, settings.resolution_y * scale // 100)
+        result = engine.begin_result(0, 0, width, height)
+        if result is None or not result.layers:
+            raise RuntimeError('Could not create a Blender render layer')
+        previews = engine.bl_idname == 'BRR_CYCLES'
+        etag = None
         while job['status'] in ACTIVE:
             check_cancel(job['status'].capitalize())
             engine.update_progress(job['progress'])
-            sleep(0.5)
+            if previews and job['status'] == 'rendering':
+                try:
+                    etag, data = client.preview(job_id, etag)
+                    if data:
+                        pixels = preview_pixels(data, width, height)
+                        result.layers[0].passes['Combined'].rect.foreach_set(pixels)
+                        engine.update_result(result)
+                        del pixels
+                except Exception as exc:
+                    previews = False
+                    engine.report({'WARNING'}, f'Live preview disabled: {exc}')
+            sleep(0.35)
             job = client.status(job_id)
         job_id = None
         check_cancel()
@@ -56,20 +106,8 @@ def render_still(engine, depsgraph):
             filename = 'brr_result.exr'
             output = Path(client.download(job['id'], directory, check_cancel, only=filename)) / filename
             check_cancel()
-            scale = settings.resolution_percentage
-            width = max(1, settings.resolution_x * scale // 100)
-            height = max(1, settings.resolution_y * scale // 100)
-            result = engine.begin_result(0, 0, width, height)
-            if result is None or not result.layers:
-                if result is not None:
-                    engine.end_result(result, cancel=True)
-                raise RuntimeError('Could not create a Blender render layer')
-            loaded = False
-            try:
-                result.layers[0].load_from_file(str(output))
-                loaded = True
-            finally:
-                engine.end_result(result, cancel=not loaded)
+            result.layers[0].load_from_file(str(output))
+            loaded = True
         engine.update_progress(1.0)
     except RenderCancelled:
         if job_id is not None:
@@ -82,6 +120,9 @@ def render_still(engine, depsgraph):
         if job_id is not None:
             message += f' (check remote job {job_id} in the BRR panel)'
         engine.report({'ERROR'}, message)
+    finally:
+        if result is not None:
+            engine.end_result(result, cancel=not loaded)
 
 
 class BRR_Cycles(bpy.types.RenderEngine):

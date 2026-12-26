@@ -26,13 +26,24 @@ type Options struct {
 	PostArgs   []string `toml:"post_args"`
 }
 
+type Bake struct {
+	Active    string   `json:"active"`
+	Selected  []string `json:"selected"`
+	ViewLayer string   `json:"view_layer"`
+	Type      string   `json:"type"`
+	Targets   []string `json:"targets"`
+}
+
 type RenderSettings struct {
+	Bake      *Bake  `json:"bake,omitempty"`
+	Preview   string `json:"-"` // Assigned by the server, never by the submitted manifest.
 	Engine    string `json:"engine,omitempty"`
 	Scene     string `json:"scene,omitempty"`
 	ResultEXR bool   `json:"result_exr,omitempty"`
 }
 
 type renderJob struct {
+	Preview   string `json:"preview,omitempty"`
 	Blend     string `json:"blend"`
 	Output    string `json:"output"`
 	Animation bool   `json:"animation"`
@@ -98,7 +109,10 @@ func (opts Options) render(ctx context.Context, workDir, blendFile string, anima
 
 	// Only Blender/add-on options belong in argv; the embedded script gets its
 	// job data separately so Cycles cannot mistake it for an option or value.
-	payload, err := json.Marshal(renderJob{Blend: blend, Output: output, Animation: animation, Frame: frame, RenderSettings: settings})
+	payload, err := json.Marshal(renderJob{
+		Blend: blend, Output: output, Animation: animation, Frame: frame,
+		Preview: settings.Preview, RenderSettings: settings,
+	})
 	if err != nil {
 		return err
 	}

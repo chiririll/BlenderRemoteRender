@@ -101,6 +101,20 @@ Choose **Cycles (Remote)** or **EEVEE (Remote)** in Blender’s Render Engine dr
 - **F12 / Render Image** submits the current frame, waits for completion, and loads a Combined EXR into Blender’s Render Result. Esc requests cancellation once a job has been submitted; it cannot interrupt an individual HTTP request already in progress. Render passes, render borders, and multiview results are not supported by this path. Use the panel to render and download those outputs instead.
 - **Ctrl+F12 / Render → Render Animation Remotely** submits one detached job using the saved frame range and output settings. Follow it and download the files from the BRR panel. The normal animation shortcut is unchanged when a native engine is selected.
 
+### Progressive Cycles previews
+
+With **Cycles (Remote)**, F12 updates Render Result during a single render. The server keeps only the latest preview (scene-linear half-float RGBA EXR, lossy DWAA level 100, at most 960 pixels on the longest side). Blender displays it at render size until the full-resolution 32-bit EXR with lossless ZIP compression replaces it. Only the intermediate images use lossy compression; detached jobs still follow the scene’s output settings. Previews show the first layer’s Combined pass before compositing, so the final appearance may differ. Timing depends on Cycles and the network; short jobs may finish before a preview arrives. EEVEE, animations and detached panel renders do not stream previews.
+
+This uses private Cycles hooks tested on Blender 5.3.1 CPU. Test your worker version and GPU on a representative scene before relying on it. Upgrade the server and client together.
+
+### Bake textures remotely
+
+1. Configure **Cycles → Bake** in Blender, including the bake type and any Selected to Active settings. Use internal image textures. Each receiving mesh needs UVs and an active Image Texture node with a local RGBA image in every material.
+2. In Object Mode select visible local meshes, making the destination active for Selected to Active. Save or pack any image edits, then save the blend. Click **Bake Textures** in **N → Launch → Remote Render** with Cycles or Cycles (Remote) selected.
+3. Keep the project open. When the job completes, select **Apply Bake to Images**. BRR checks all targets against the submitted images before applying the pixels. It does not write source files. **Save or pack the baked images** to keep the changes.
+
+Applying requires the same open project session and connection. **Download Outputs** alone retrieves a raw `brr_bake.bin` bundle, not standalone texture files. Allow roughly 16 bytes per pixel for the transfer plus temporary memory for validation. UDIM, multiview, linked targets, multires and external baking are unsupported.
+
 ## Storage and recovery
 
 SQLite stores job history and the FIFO queue. Immutable SHA-256 blobs in `blobs/` supply private input copies for each render. Job directories contain `render.log` and `output/`. After a successful job, Blender stays alive for up to 60 seconds to avoid another startup. Every job still opens its own staged `.blend` file. Set `--blender-idle-timeout 0` (or `blender_idle_timeout = "0s"` in the TOML `[server]` section) to launch a fresh process per job, or use a duration like `2m` to change the timeout. A warm process may retain RAM and VRAM until it exits. Cancellation or failure discards the worker; partial files are not offered for download. Queued jobs survive restarts. Interrupted renders are marked `interrupted` and must be resubmitted.
@@ -111,6 +125,8 @@ There is **no automatic eviction or total disk quota**. Monitor free space for c
 
 From `BRR_Server/` run `go test -race ./...`, `go vet ./...` and `python3 integration_test.py` (Python 3.11+). Tests use stand-in Blender processes, not a real GPU or Blender installation.
 
-The authenticated HTTP API starts at `/api/v1`: `GET /info`, `POST /missing`, `PUT /blobs/{sha256}`, `POST /jobs`, `GET /jobs`, `GET /jobs/{id}`, `POST /jobs/{id}/cancel`, `GET /jobs/{id}/outputs` and `GET /jobs/{id}/outputs/{path}`. See `BRR_Client/client.py` for request formats. The entry point is `BRR_Server/main.go`; configuration, HTTP/job handling, Blender execution, and OS-specific helpers live in `BRR_Server/internal/{config,server,blender,platform}`. Rebuild the server after changing the embedded [`worker.py`](BRR_Server/internal/blender/worker.py).
+For a real CPU smoke test, run `blender -b --factory-startup --online-mode --python-exit-code 1 -P scripts/test_remote.py` from the repository root. It builds a temporary server on loopback, renders the factory scene and applies a remote normal map.
+
+The authenticated HTTP API starts at `/api/v1`: `GET /info`, `POST /missing`, `PUT /blobs/{sha256}`, `POST /jobs`, `GET /jobs`, `GET /jobs/{id}`, `POST /jobs/{id}/cancel`, `GET /jobs/{id}/preview` (ETag, 204 if unavailable), `GET /jobs/{id}/outputs` and `GET /jobs/{id}/outputs/{path}`. See `BRR_Client/client.py` for request formats. The entry point is `BRR_Server/main.go`; configuration, HTTP/job handling, Blender execution, and OS-specific helpers live in `BRR_Server/internal/{config,server,blender,platform}`. Rebuild the server after changing the embedded [`worker.py`](BRR_Server/internal/blender/worker.py).
 
 Based on John Einselen's Launch Render Remote, originally part of [Launch Render Kit](https://github.com/jeinselen/Blender-RenderKit). GPL-3.0-or-later; see `BRR_Client/LICENSE`.

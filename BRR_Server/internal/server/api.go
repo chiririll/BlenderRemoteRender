@@ -16,7 +16,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"time"
 )
 
 func respond(w http.ResponseWriter, code int, v any) {
@@ -46,6 +48,7 @@ func (s *Server) Handler(token string) http.Handler {
 	m.HandleFunc("GET /api/v1/jobs", s.list)
 	m.HandleFunc("GET /api/v1/jobs/{id}", s.status)
 	m.HandleFunc("POST /api/v1/jobs/{id}/cancel", s.status)
+	m.HandleFunc("GET /api/v1/jobs/{id}/preview", s.preview)
 	m.HandleFunc("GET /api/v1/jobs/{id}/outputs", s.outputs)
 	m.HandleFunc("GET /api/v1/jobs/{id}/outputs/{path...}", s.outputs)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -125,6 +128,21 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 func safe(name string) bool {
 	return fs.ValidPath(name) && name != "." && !strings.ContainsAny(name, "\\:\x00")
 }
+func validBake(req request) bool {
+	b := req.Bake
+	if req.Engine != "CYCLES" || req.Animation || req.ResultEXR || req.Scene == "" ||
+		!slices.Contains(b.Selected, b.Active) || len(b.Targets) == 0 {
+		return false
+	}
+	for _, names := range [][]string{{b.Active, b.ViewLayer, b.Type}, b.Selected, b.Targets} {
+		for _, name := range names {
+			if name == "" || strings.ContainsRune(name, '\x00') {
+				return false
+			}
+		}
+	}
+	return true
+}
 func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
 	var req request
 	if !decode(w, r, &req) {
@@ -138,6 +156,10 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
 	}
 	if (req.ResultEXR && (req.Animation || req.Engine == "")) || strings.ContainsRune(req.Scene, '\x00') {
 		fail(w, 400, "Invalid render settings")
+		return
+	}
+	if req.Bake != nil && !validBake(req) {
+		fail(w, 400, "Invalid bake settings")
 		return
 	}
 	if req.Files[req.Blend] == "" || !strings.HasSuffix(strings.ToLower(req.Blend), ".blend") {
@@ -219,6 +241,54 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond(w, 200, j)
+}
+func (s *Server) preview(w http.ResponseWriter, r *http.Request) {
+	j, err := s.get(r.PathValue("id"))
+	if errors.Is(err, sql.ErrNoRows) {
+		fail(w, 404, "Unknown job")
+		return
+	}
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	if j.Status != "rendering" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	path := s.previewPath(j.ID)
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	defer root.Close()
+	name := filepath.Base(path)
+	info, err := root.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	defer f.Close()
+	info, err = f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	// Hash and serve the same open frame even if the worker replaces it mid-request.
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		internal(w, err)
+		return
+	}
+	w.Header().Set("ETag", `"`+hex.EncodeToString(h.Sum(nil))+`"`)
+	w.Header().Set("Content-Type", "application/octet-stream")
+	http.ServeContent(w, r, name, time.Time{}, f)
 }
 func (s *Server) outputs(w http.ResponseWriter, r *http.Request) {
 	j, err := s.get(r.PathValue("id"))

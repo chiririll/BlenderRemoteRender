@@ -117,7 +117,25 @@ class Client:
         job = self.request('POST', path + '/cancel') if cancel else self.request('GET', path)
         return validate_job(job, identifier)
 
-    def submit(self, files, blend, animation, frame, notify, *, engine='', scene='', result_exr=False):
+    def preview(self, identifier, etag):
+        headers = self.headers.copy()
+        if etag:
+            headers['If-None-Match'] = etag
+        conn = self.connection(self.host, self.port, timeout=5)
+        try:
+            conn.request('GET', self.prefix + '/jobs/' + job_id(identifier) + '/preview', headers=headers)
+            with conn.getresponse() as response:
+                if response.status in (204, 304):
+                    return etag, None
+                if response.status != 200:
+                    raise RuntimeError(f'Preview HTTP {response.status}')
+                if not response.length or response.length > 8 * CHUNK:
+                    raise ValueError('Invalid preview length')
+                return response.getheader('ETag'), response.read()
+        finally:
+            conn.close()
+
+    def submit(self, files, blend, animation, frame, notify, *, engine='', scene='', result_exr=False, bake=None):
         manifest, sources = {}, {}
         for index, (name, source) in enumerate(files.items(), 1):
             notify(f'Hashing {index}/{len(files)}')
@@ -134,7 +152,7 @@ class Client:
             notify(f'Uploading {index}/{len(missing)}')
             with sources[digest].open('rb') as stream:
                 self.request('PUT', '/blobs/' + digest, upload=stream)
-        notify('Submitting render')
+        notify('Submitting bake' if bake else 'Submitting render')
         payload = {'files': manifest, 'blend_file': blend, 'animation': animation, 'frame': frame}
         if engine:
             payload['engine'] = engine
@@ -142,6 +160,8 @@ class Client:
             payload['scene'] = scene
         if result_exr:
             payload['result_exr'] = True
+        if bake is not None:
+            payload['bake'] = bake
         return validate_job(self.request('POST', '/jobs', payload))
 
     def download(self, identifier, directory, notify, *, only=None):

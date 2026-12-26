@@ -7,6 +7,7 @@ from time import monotonic
 import bpy
 from bpy.props import StringProperty
 
+from . import bake
 from .client import ACTIVE, Client, REMOTE_ENGINES
 from .file_sync import project_files, snapshot
 
@@ -15,6 +16,8 @@ class State:
     def __init__(self):
         self.events = SimpleQueue()
         self.jobs = {}
+        self.bakes = {}
+        self.pending_bake = None
         self.selected = ''
         self.page = 0
         self.busy = False
@@ -42,6 +45,12 @@ def reset_connection(self, context):
     state = State()
 
 
+@bpy.app.handlers.persistent
+def clear_bakes(_):
+    state.bakes.clear()
+    state.pending_bake = None
+
+
 class BRR_Preferences(bpy.types.AddonPreferences):
     bl_idname = __package__
 
@@ -65,11 +74,12 @@ def worker(events, client, action, identifier, payload):
     try:
         if action == 'CONNECT':
             events.put(('jobs', client.connect()))
-        elif action in {'STILL', 'ANIMATION'}:
-            project, frame, engine, scene = payload
+        elif action in {'STILL', 'ANIMATION', 'BAKE'}:
+            project, frame, options = payload
             files, blend = project_files(*project)
-            events.put(('job', client.submit(files, blend, action == 'ANIMATION', frame, notify,
-                                             engine=engine, scene=scene)))
+            events.put(('job', client.submit(files, blend, action == 'ANIMATION', frame, notify, **options)))
+        elif action == 'APPLY_BAKE':
+            events.put(('pixels', (identifier, bake.download(client, identifier, payload, notify))))
         elif action == 'DOWNLOAD':
             events.put(('download', client.download(identifier, payload, notify)))
         else:
@@ -89,11 +99,19 @@ def start(context, action):
         prefs = preferences(context)
         client = Client(prefs.url, prefs.token)
         payload = None
-        if action in {'STILL', 'ANIMATION'}:
+        if action in {'STILL', 'ANIMATION', 'BAKE'}:
             scene = context.scene
+            project = snapshot(bpy, context.window_manager.brr_project)
             engine = REMOTE_ENGINES.get(scene.render.engine, '')
-            payload = (snapshot(bpy, context.window_manager.brr_project), scene.frame_current,
-                       engine, scene.name if engine else '')
+            options = dict(engine=engine, scene=scene.name if engine else '')
+            if action == 'BAKE':
+                request, state.pending_bake = bake.prepare(context)
+                options = dict(engine='CYCLES', scene=scene.name, bake=request)
+            payload = project, scene.frame_current, options
+        elif action == 'APPLY_BAKE':
+            if state.selected not in state.bakes or state.job['status'] != 'completed':
+                raise ValueError('Choose a completed bake submitted from this open project')
+            payload = state.bakes[state.selected]
         elif action == 'DOWNLOAD':
             if not prefs.downloads:
                 raise ValueError('Choose a download folder first')
@@ -104,8 +122,9 @@ def start(context, action):
                         name='BRR HTTP', daemon=True)
         thread.start()
         state.busy = True
-        state.message = 'Scanning project' if action in {'STILL', 'ANIMATION'} else 'Contacting server'
+        state.message = 'Scanning project' if action in {'STILL', 'ANIMATION', 'BAKE'} else 'Contacting server'
     except Exception as exc:
+        state.pending_bake = None
         state.error = str(exc)
 
 
@@ -131,7 +150,18 @@ def tick():
         state.busy = False
         state.message = ''
         if kind == 'error':
+            state.pending_bake = None
             state.error = value
+        elif kind == 'pixels':
+            identifier, buffers = value
+            try:
+                if identifier not in state.bakes:
+                    raise ValueError('Project changed during bake download')
+                bake.apply(state.bakes[identifier], buffers)
+                del state.bakes[identifier]
+                state.message = 'Bake applied · Save or pack the images'
+            except Exception as exc:
+                state.error = str(exc)
         elif kind == 'jobs':
             state.jobs = {job['id']: job for job in value}
             state.page = 0
@@ -140,6 +170,9 @@ def tick():
                 state.message = 'Connected · No jobs'
         elif kind == 'job':
             identifier = value['id']
+            if state.pending_bake is not None:
+                state.bakes[identifier] = state.pending_bake
+                state.pending_bake = None
             if identifier not in state.jobs:
                 state.jobs = {identifier: value, **state.jobs}
                 state.page = 0
@@ -212,6 +245,10 @@ class VIEW3D_PT_render_remote(bpy.types.Panel):
         row.enabled = bpy.data.is_saved and not bpy.data.is_dirty
         button(row, 'STILL', f'Still · {context.scene.frame_current}')
         button(row, 'ANIMATION', 'Animation')
+        if context.scene.render.engine in {'CYCLES', 'BRR_CYCLES'}:
+            row = col.row()
+            row.enabled = bpy.data.is_saved and not bpy.data.is_dirty
+            button(row, 'BAKE', f'Bake Textures · {context.scene.cycles.bake_type}')
         if state.jobs:
             col.separator()
             offset = PAGE_SIZE * state.page
@@ -230,6 +267,8 @@ class VIEW3D_PT_render_remote(bpy.types.Panel):
             box.label(text=f"Job: {job['id']}")
             box.label(text=job['blend_file'])
             mode = 'Animation' if job['animation'] else f"Frame {job['frame']}"
+            if job.get('bake') or job['id'] in state.bakes:
+                mode = f'Bake · {mode}'
             box.progress(factor=job['progress'], text=f"{mode} · {job['status']} · {job['progress']:.0%}")
             if job.get('error'):
                 box.label(text=job['error'], icon='ERROR')
@@ -237,6 +276,8 @@ class VIEW3D_PT_render_remote(bpy.types.Panel):
             button(row, 'STATUS', 'Refresh Status')
             if job['status'] in ACTIVE:
                 button(row, 'CANCEL', 'Cancel Job')
+            if job['status'] == 'completed' and job['id'] in state.bakes:
+                button(box, 'APPLY_BAKE', 'Apply Bake to Images')
             box.prop(prefs, 'downloads')
             button(box, 'DOWNLOAD', 'Download Outputs')
         if state.message:
@@ -256,10 +297,12 @@ def register():
     bpy.types.WindowManager.brr_project = StringProperty(
         name='Project Root', subtype='DIR_PATH', options={'SKIP_SAVE'},
         description='Upload referenced files under this folder only. Blank uses the blend folder')
+    bpy.app.handlers.load_pre.append(clear_bakes)
     bpy.app.timers.register(tick, persistent=True)
 
 
 def unregister():
+    bpy.app.handlers.load_pre.remove(clear_bakes)
     if bpy.app.timers.is_registered(tick):
         bpy.app.timers.unregister(tick)
     reset_connection(None, None)

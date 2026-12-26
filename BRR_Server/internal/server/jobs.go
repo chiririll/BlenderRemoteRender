@@ -65,6 +65,11 @@ func Open(data string, renderer blender.Options, timeout time.Duration, limit in
 	if err != nil {
 		return nil, fmt.Errorf("cannot exclusively lock data directory: %w", err)
 	}
+	// Discard frames and unfinished atomic writes left by a crashed server.
+	if err := os.RemoveAll(filepath.Join(root, "previews")); err != nil {
+		lock.Close()
+		return nil, err
+	}
 	db, err := openDatabase(root)
 	if err != nil {
 		lock.Close()
@@ -176,6 +181,9 @@ func (s *Server) Run(ctx context.Context, blenderIdleTimeout time.Duration) {
 		}
 	}
 }
+func (s *Server) previewPath(id string) string {
+	return filepath.Join(s.root, "previews", id, "frame")
+}
 func (s *Server) render(ctx context.Context, j job, runner *blender.Runner) error {
 	dir := filepath.Join(s.root, j.ID)
 	input := filepath.Join(dir, "input")
@@ -191,6 +199,18 @@ func (s *Server) render(ctx context.Context, j job, runner *blender.Runner) erro
 		if err := copyInput(ctx, filepath.Join(s.root, "blobs", hash), filepath.Join(input, name)); err != nil {
 			return err
 		}
+	}
+	if j.Engine == "CYCLES" && j.ResultEXR && !j.Animation && j.Bake == nil {
+		j.Preview = s.previewPath(j.ID)
+		previewDir := filepath.Dir(j.Preview)
+		if err := os.MkdirAll(previewDir, 0700); err != nil {
+			return err
+		}
+		defer func() {
+			if err := os.RemoveAll(previewDir); err != nil {
+				log.Print(err)
+			}
+		}()
 	}
 	return runner.Render(ctx, dir, j.Blend, j.Animation, j.Frame, func(p float64) {
 		if _, err := s.db.Exec("UPDATE jobs SET progress=? WHERE id=? AND status='rendering'", p, j.ID); err != nil {
